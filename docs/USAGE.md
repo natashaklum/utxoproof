@@ -402,9 +402,11 @@ electrum_ca_file = ""   # your self-hosted server's CA, if private
 ```
 
 Then run the v8 workflow as above. `utxoproof run` derives each wallet's scripts,
-batches scripthash histories, fetches raw transactions and block-header
-timestamps, extends the gap limit when activity reaches it, and attributes every
-output to its account. Bitcoin Core remains available as
+batches scripthash histories (100 per request, halved automatically if the
+server rejects the batch), fetches raw transactions and block-header timestamps,
+extends the gap limit when activity reaches it, and attributes every output to
+its account. Long scans print `sync: <account>: histories n/total` progress and
+a per-account script/transaction count. Bitcoin Core remains available as
 `backend = "core"` (with the `[chain]` RPC fields) for diagnosis or fallback;
 Core sync imports descriptors and paginates `listtransactions`, but ownership
 still comes from `account_scripts`, not a wallet-wide label.

@@ -402,7 +402,7 @@ electrum_url = "ssl://127.0.0.1:50002"
 electrum_ca_file = ""          <span class="c"># path to your server's CA, if private</span></pre>
           <div class="callout">
             <span class="label">First sync, old wallet</span>
-            <p>The importer batches scripthash histories and extends the gap limit as activity reaches the edge. Exchange wallets that used many addresses (Bisq in particular) need <code>gap_limit = 500</code>-<code>1000</code>; a small starting gap can miss a sparsely used tail. If the first sync misses history, or you changed descriptors, rerun with <code>--force-rescan</code>. It clears and rebuilds the local chain tables; it does not touch your source files.</p>
+            <p>The importer batches scripthash histories (100 per request, halved if a server rejects the batch) and extends the gap limit as activity reaches the edge. Exchange wallets that used many addresses (Bisq in particular) need <code>gap_limit = 500</code>-<code>1000</code>; a small starting gap can miss a sparsely used tail. Long scans print <code>sync: &lt;account&gt;: histories n/total</code>, then a per-account script and transaction count. If the first sync misses history, or you changed descriptors, rerun with <code>--force-rescan</code>. It clears and rebuilds the local chain tables; it does not touch your source files.</p>
           </div>
 
           <h3>BIP329 labels</h3>

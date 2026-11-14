@@ -823,7 +823,9 @@ def _sync_chain(registry: Registry, db: sqlite3.Connection, options: RunOptions)
             config.chain.electrum_url,
             ca_file=config.chain.electrum_ca_file or None,
         ) as client:
-            summary = ElectrumOnchainImporter(client, db).sync_accounts(wallets)
+            summary = ElectrumOnchainImporter(client, db).sync_accounts(
+                wallets, progress=lambda message: print(f"sync: {message}")
+            )
         persist_registry(db, registry)  # extended gap limits
         attribute_outputs(db, registry, strict=True)
         lines.append(

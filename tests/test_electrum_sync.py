@@ -106,6 +106,21 @@ def test_electrum_sync_attributes_outputs_and_extends_gap() -> None:
     )
 
 
+def test_electrum_sync_reports_progress() -> None:
+    account, _address, script_hex = _account()
+    raw = _raw_tx(script_hex)
+    fake = FakeServer(script_hex, raw)
+    client = ElectrumClient("ssl://electrum.test:50002", transport=fake)
+    db = open_memory_db()
+    messages: list[str] = []
+    ElectrumOnchainImporter(client, db).sync_accounts([account], progress=messages.append)
+    assert "wallet-a: gap 2, scanning 4 scripts" in messages
+    assert "wallet-a: histories 4/4" in messages
+    assert "fetching 1 transaction(s)" in messages
+    assert "transactions 1/1" in messages
+    assert any(message.startswith("stored 1 new transaction") for message in messages)
+
+
 def test_electrum_sync_is_idempotent() -> None:
     account, _address, script_hex = _account()
     raw = _raw_tx(script_hex)

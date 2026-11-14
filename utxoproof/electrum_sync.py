@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, cast
@@ -26,7 +27,7 @@ from utxoproof.electrum import (
 )
 
 SAT_PER_BTC = Decimal(100_000_000)
-DEFAULT_BATCH_SIZE = 20
+DEFAULT_BATCH_SIZE = 100
 MAX_GAP = 10_000
 
 
@@ -98,7 +99,10 @@ class ElectrumOnchainImporter:
         ]
 
     def _discover_scripts(
-        self, account: Account, histories: dict[str, list[HistoryEntry]]
+        self,
+        account: Account,
+        histories: dict[str, list[HistoryEntry]],
+        progress: Callable[[str], None] | None = None,
     ) -> tuple[list[_Script], int]:
         gap = account.gap_limit
         initial_gap = gap
@@ -108,11 +112,21 @@ class ElectrumOnchainImporter:
             chain_scripts = self._derive(account, chain, 0, gap)
             scripts.extend(chain_scripts)
             new_scripts.extend(chain_scripts)
+        if progress is not None:
+            progress(f"{account.id}: gap {gap}, scanning {len(scripts)} scripts")
         while True:
             pending = {s.key: s.script_hex for s in new_scripts}
             if not pending:
                 break
-            fetched = get_histories(self._client, pending)
+            fetched = get_histories(
+                self._client,
+                pending,
+                progress=(
+                    None
+                    if progress is None
+                    else lambda done, total: progress(f"{account.id}: histories {done}/{total}")
+                ),
+            )
             histories.update(fetched)
             extended: list[_Script] = []
             for chain in (0, 1):
@@ -143,7 +157,11 @@ class ElectrumOnchainImporter:
 
     # -- sync ------------------------------------------------------------
 
-    def sync_accounts(self, accounts: list[Account]) -> ElectrumSyncSummary:
+    def sync_accounts(
+        self,
+        accounts: list[Account],
+        progress: Callable[[str], None] | None = None,
+    ) -> ElectrumSyncSummary:
         wallets = [account for account in accounts if account.kind == "wallet"]
         if not wallets:
             raise ValueError("electrum sync needs at least one wallet account")
@@ -152,9 +170,19 @@ class ElectrumOnchainImporter:
         all_scripts: dict[str, _Script] = {}
         initial_gaps = {account.id: account.gap_limit for account in wallets}
         for account in wallets:
-            account_scripts, _extended = self._discover_scripts(account, histories)
+            account_scripts, _extended = self._discover_scripts(account, histories, progress)
             for script in account_scripts:
                 all_scripts[script.key] = script
+            if progress is not None:
+                account_txids = {
+                    entry.txid
+                    for script in account_scripts
+                    for entry in histories.get(script.key, [])
+                }
+                progress(
+                    f"{account.id}: {len(account_scripts)} scripts, "
+                    f"{len(account_txids)} transaction(s)"
+                )
         summary.scripts = len(all_scripts)
         summary.gap_extended = sum(
             max(0, account.gap_limit - initial_gaps[account.id]) for account in wallets
@@ -172,7 +200,18 @@ class ElectrumOnchainImporter:
         if not txids:
             self._stamp_sync(summary)
             return summary
-        transactions = fetch_transactions(self._client, histories, batch_size=DEFAULT_BATCH_SIZE)
+        if progress is not None:
+            progress(f"fetching {len(txids)} transaction(s)")
+        transactions = fetch_transactions(
+            self._client,
+            histories,
+            batch_size=DEFAULT_BATCH_SIZE,
+            progress=(
+                None
+                if progress is None
+                else lambda done, total: progress(f"transactions {done}/{total}")
+            ),
+        )
         for txid in sorted(txids):
             fetched = transactions.get(txid)
             if fetched is None:
@@ -181,6 +220,11 @@ class ElectrumOnchainImporter:
             summary.new_txs += int(inserted)
         relink_spends(self._db)
         summary.outputs_attributed = self._attribute_outputs()
+        if progress is not None:
+            progress(
+                f"stored {summary.new_txs} new transaction(s), "
+                f"attributed {summary.outputs_attributed} output(s)"
+            )
         self._stamp_sync(summary)
         return summary
 

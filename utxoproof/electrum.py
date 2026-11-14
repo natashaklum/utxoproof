@@ -14,7 +14,7 @@ import hashlib
 import json
 import socket
 import ssl
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from types import TracebackType
@@ -28,7 +28,7 @@ from embit.transaction import Transaction, TransactionInput
 SAT_PER_BTC = Decimal(100_000_000)
 DEFAULT_SSL_PORT = 50002
 DEFAULT_TCP_PORT = 50001
-BATCH_SIZE = 20
+BATCH_SIZE = 100
 
 
 class ElectrumError(RuntimeError):
@@ -316,8 +316,13 @@ def get_histories(
     client: ElectrumClient,
     scripts: dict[str, str],
     batch_size: int = BATCH_SIZE,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, list[HistoryEntry]]:
-    """Fetch per-script histories, keyed by the caller's script ids."""
+    """Fetch per-script histories, keyed by the caller's script ids.
+
+    ``progress`` receives ``(done, total)`` after each batch, which keeps a
+    large gap-limit scan visible instead of silent.
+    """
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
     script_ids = list(scripts)
@@ -330,6 +335,8 @@ def get_histories(
         results = _resilient_batch(client, calls)
         for script_id, result in zip(chunk, results, strict=True):
             histories[script_id] = _history_entries(result, "blockchain.scripthash.get_history")
+        if progress is not None:
+            progress(len(histories), len(script_ids))
     return histories
 
 
@@ -426,8 +433,12 @@ def fetch_transactions(
     client: ElectrumClient,
     entries: dict[str, list[HistoryEntry]],
     batch_size: int = BATCH_SIZE,
+    progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, RawTransaction]:
-    """Fetch and decode every unique txid in ``entries``."""
+    """Fetch and decode every unique txid in ``entries``.
+
+    ``progress`` receives ``(done, total)`` after each transaction batch.
+    """
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
     heights: dict[str, int] = {}
@@ -450,6 +461,8 @@ def fetch_transactions(
             if not isinstance(txid, str) or not isinstance(tx_result, str):
                 raise ElectrumError(f"RPC blockchain.transaction.get: malformed result for {txid}")
             raw_by_txid[txid] = tx_result
+        if progress is not None:
+            progress(len(raw_by_txid), len(txids))
 
     header_times: dict[int, int] = {}
     confirmed_heights = sorted({height for height in heights.values() if height > 0})
