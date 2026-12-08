@@ -54,11 +54,32 @@ def _pick(row: dict[str, str], names: list[str]) -> str:
     return ""
 
 
+# Java's locale date format separates the AM/PM marker with a narrow no-break
+# space (U+202F) on current JDKs. Normalize every Unicode space variant before
+# parsing so a copy/paste or export difference cannot break the import.
+_UNICODE_SPACES = (
+    "\u00a0",  # no-break space
+    "\u2007",  # figure space
+    "\u2009",  # thin space
+    "\u202f",  # narrow no-break space
+)
+
+
+def _normalize_spaces(value: str) -> str:
+    for space in _UNICODE_SPACES:
+        value = value.replace(space, " ")
+    return " ".join(value.split())
+
+
 def _parse_time(value: str) -> datetime.date:
-    value = value.strip()
+    value = _normalize_spaces(value)
     if not value:
         raise ValueError("empty Bisq timestamp")
     # ISO 8601 with or without timezone / fractional seconds.
+    try:
+        return datetime.datetime.fromisoformat(value).date()
+    except ValueError:
+        pass
     try:
         return datetime.date.fromisoformat(value[:10])
     except ValueError:
@@ -69,9 +90,24 @@ def _parse_time(value: str) -> datetime.date:
         "%d/%m/%Y %H:%M:%S",
         "%d/%m/%Y",
         "%m/%d/%Y",
+        # Java's locale format: "Sep 11, 2025 9:19:45 PM". Some Bisq builds
+        # emit a 24-hour clock and still append the AM/PM marker, so try the
+        # 12-hour pattern first and fall back to the 24-hour one.
+        "%b %d, %Y %I:%M:%S %p",
+        "%b %d, %Y %H:%M:%S %p",
+        "%b %d, %Y %H:%M:%S",
+        "%b %d, %Y %I:%M %p",
+        "%b %d, %Y %H:%M",
+        "%b %d, %Y",
+        "%b %d %Y %I:%M:%S %p",
+        "%b %d %Y %H:%M:%S %p",
+        "%b %d %Y %H:%M:%S",
+        "%b %d %Y",
+        "%d %b %Y %H:%M:%S",
+        "%d %b %Y",
     ):
         try:
-            return datetime.datetime.strptime(value[:19], fmt).date()  # noqa: DTZ007
+            return datetime.datetime.strptime(value, fmt).date()  # noqa: DTZ007
         except ValueError:
             continue
     raise ValueError(f"unparseable Bisq timestamp: {value!r}")
@@ -79,9 +115,7 @@ def _parse_time(value: str) -> datetime.date:
 
 def _parse_decimal(value: str, what: str) -> Decimal:
     text = (
-        (value or "")
-        .strip()
-        .replace("\u00a0", "")
+        _normalize_spaces(value or "")
         .replace(" ", "")
         .replace("BTC", "")
         .replace("EUR", "")

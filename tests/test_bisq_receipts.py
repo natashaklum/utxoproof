@@ -21,6 +21,22 @@ BISQ = EXAMPLE / "accounts" / "bisq"
 OLD = EXAMPLE / "accounts" / "old-exchange"
 
 
+def test_bisq_timestamp_with_narrow_no_break_space(tmp_path: Path) -> None:
+    # Bisq's Java export separates AM/PM with U+202F (bytes e2 80 af), and some
+    # versions combine a 24-hour clock with the marker: "Sep 11, 2025 21:19:45 PM".
+    path = tmp_path / "tradeHistory.csv"
+    path.write_text(
+        "Trade ID,Date/Time,Market,Price,Amount in BTC,Amount,Currency,"
+        "Offer type,Status\n"
+        'X,"Sep 11, 2025 21:19:45\u202fPM",EUR/BTC,28000,0.1,2800,EUR,'
+        "Buy BTC,Completed\n",
+        encoding="utf-8",
+    )
+    txs, warnings = parse_bisq_trade_history(path)
+    assert warnings == []
+    assert txs[0].date == datetime.date(2025, 9, 11)
+
+
 def test_parse_receipt_filename() -> None:
     path = next((BISQ / "receipts").glob("20230227_*.pdf"))
     receipt = parse_bisq_receipt(path)
