@@ -1774,19 +1774,20 @@ def _run_import(args: argparse.Namespace) -> int:
     from utxoproof.banks import BANK_TYPES, parse_bank_csv
     from utxoproof.binance_csv import parse_binance_csv
     from utxoproof.bisq_csv import parse_bisq_csv
-    from utxoproof.coinbase_csv import parse_coinbase_csv
+    from utxoproof.coinbase_csv import parse_coinbase_file
     from utxoproof.exchange import to_manual_csv_rows
-    from utxoproof.kraken_csv import parse_kraken_ledgers
 
     if args.type in ("kraken", "coinbase", "binance", "bisq"):
-        parser = {
-            "coinbase": parse_coinbase_csv,
-            "binance": parse_binance_csv,
-            "bisq": parse_bisq_csv,
-        }.get(args.type)
-        if parser is not None:
+        if args.type == "coinbase":
             if args.trades:
                 raise ValueError("--trades only applies to --type kraken")
+            txs, import_warnings = parse_coinbase_file(args.file, btc_eur=load_price_history(None))
+            for warning in import_warnings:
+                print(f"WARNING: {warning}", file=sys.stderr)
+        elif args.type in ("binance", "bisq"):
+            if args.trades:
+                raise ValueError("--trades only applies to --type kraken")
+            parser = {"binance": parse_binance_csv, "bisq": parse_bisq_csv}[args.type]
             txs = parser(args.file)
         else:
             from utxoproof.config import find_config, load_config

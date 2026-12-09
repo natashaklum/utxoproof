@@ -31,7 +31,7 @@ class AccountError(ValueError):
 
 
 ACCOUNT_KINDS = ("wallet", "bank", "credit_card", "exchange", "broker")
-SUPPORTED_EXCHANGES = ("kraken", "bisq", "manual")
+SUPPORTED_EXCHANGES = ("kraken", "bisq", "coinbase", "manual")
 
 
 @dataclass
@@ -461,6 +461,14 @@ def load_account(account_dir: str | Path, warnings: list[str] | None = None) -> 
                 raise AccountError(
                     f"{manifest}: Bisq exchange needs tradeHistory.csv and/or transactions.csv"
                 )
+        elif exchange == "coinbase":
+            # CSV retail exports and old ``Financial Data`` JSON exports both
+            # live here; the parser sniffs the file shape.
+            account.transactions = _multi_paths(data, directory, "transactions")
+            if not account.transactions:
+                raise AccountError(
+                    f"{manifest}: Coinbase exchange needs a transactions CSV or JSON export"
+                )
         else:  # manual
             account.events = _multi_paths(data, directory, "events")
             if not account.events:
@@ -582,6 +590,8 @@ def registry_summary(registry: Registry) -> list[str]:
                 )
                 if account.wallet_accounts:
                     detail += f", {len(account.wallet_accounts)} linked wallet(s)"
+            elif account.exchange == "coinbase":
+                detail = f"coinbase, {len(account.transactions)} export(s)"
             else:
                 detail = f"manual, {len(account.events)} event file(s)"
         elif account.kind == "broker":

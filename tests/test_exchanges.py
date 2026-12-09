@@ -7,7 +7,11 @@ import pytest
 
 from utxoproof.binance_csv import parse_binance_csv
 from utxoproof.bisq_csv import parse_bisq_csv
-from utxoproof.coinbase_csv import parse_coinbase_csv
+from utxoproof.coinbase_csv import (
+    parse_coinbase_csv,
+    parse_coinbase_file,
+    parse_coinbase_json,
+)
 from utxoproof.exchange import to_manual_csv_rows
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -97,3 +101,162 @@ def test_coinbase_end_to_end_gain(tmp_path: Path) -> None:
         writer.writerows(rows)
     result = compute_details(csv_path, 2023)
     assert result["gain_loss_eur"] == Decimal("2490")  # 12495 - (20010 / 2)
+
+
+def test_coinbase_financial_data_json() -> None:
+    txs, warnings = parse_coinbase_json(FIXTURES / "coinbase_financial_data.json")
+    by_ref = {tx.refid: tx for tx in txs}
+    assert len(txs) == 9
+    assert all(tx.exchange == "coinbase" for tx in txs)
+
+    # A retail buy without a price is valued from its paired EUR ledger row.
+    paired = by_ref["coinbase-coinbase-transaction-history-1"]
+    assert (paired.kind, paired.btc, paired.eur_per_btc) == (
+        "BUY",
+        Decimal("0.10000000"),
+        Decimal("30000.00"),
+    )
+    assert "paired fiat row" in paired.details
+
+    stated = by_ref["coinbase-CB-RETAIL-2"]
+    assert (stated.kind, stated.btc, stated.eur_per_btc, stated.fee_eur) == (
+        "BUY",
+        Decimal("0.25000000"),
+        Decimal("20000.00"),
+        Decimal("10.00"),
+    )
+    assert stated.market == "BTC/EUR"
+    assert stated.quote_amount == Decimal("5000.00")
+
+    # A Pro fill keeps its execution price, fee and market metadata.
+    fill = by_ref["coinbase-CB-FILL-1"]
+    assert (fill.kind, fill.btc, fill.eur_per_btc, fill.fee_eur) == (
+        "BUY",
+        Decimal("0.02000000"),
+        Decimal("25000.00"),
+        Decimal("1.25"),
+    )
+    assert fill.market == "BTC/EUR"
+    assert fill.quote_amount == Decimal("500.00")
+    assert fill.trade_refs == ("coinbase-CB-FILL-1",)
+    assert by_ref["coinbase-CB-FILL-2"].kind == "SELL"
+
+    withdrawal = by_ref["coinbase-CB-RETAIL-4"]
+    assert withdrawal.kind == "WITHDRAWAL"
+    assert withdrawal.source_type == "transfer"
+    assert withdrawal.txid.startswith("aaaa")
+    assert by_ref["coinbase-CB-RETAIL-5"].kind == "DEPOSIT"
+    assert by_ref["coinbase-coinbase-pro-transaction-history-1"].kind == "WITHDRAWAL"
+    assert by_ref["coinbase-coinbase-pro-transaction-history-2"].kind == "DEPOSIT"
+
+    # ETH rows, EUR legs and account balances never enter the BTC records.
+    assert not any(tx.btc == Decimal("0.5") for tx in txs)
+    assert warnings == [
+        "coinbase_financial_data.json:Coinbase transaction history:row:7: "
+        "skipped BTC movement of 0.00100000 BTC with unknown type"
+    ]
+
+
+def test_coinbase_file_sniffs_csv_and_json() -> None:
+    csv_txs, csv_warnings = parse_coinbase_file(FIXTURES / "coinbase_2023.csv")
+    json_txs, json_warnings = parse_coinbase_file(FIXTURES / "coinbase_financial_data.json")
+    assert csv_warnings == []
+    assert len(csv_txs) == 3
+    assert len(json_txs) == 9
+    assert json_warnings
+
+
+def test_coinbase_json_keeps_same_day_trades_with_different_prices(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {'
+        '"Coinbase Pro fill history": ['
+        '{"Created at": "2023-01-01T10:00:00Z", "Trade ID": "F1", '
+        '"Product": "BTC-EUR", "Side": "buy", "Size": "0.01", '
+        '"Price": "20000.00", "Total": "200.00"}], '
+        '"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.01", '
+        '"Time": "2023-01-01 10:00:00 UTC", "Type": "Buy"}, '
+        '{"Account_currency": "BTC", "Amount": "0.01", '
+        '"Time": "2023-01-01 18:00:00 UTC", "Type": "Buy", "Price": "21000.00"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export)
+    assert warnings == []
+    assert [(tx.kind, tx.eur_per_btc) for tx in txs] == [
+        ("BUY", Decimal("20000.00")),
+        ("BUY", Decimal("21000.00")),
+    ]
+
+
+def test_coinbase_json_unpriced_trade_uses_price_history(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.5", '
+        '"Time": "2023-04-01 12:00:00 UTC", "Type": "Buy"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export, btc_eur=lambda _day: Decimal("28000.00"))
+    assert len(txs) == 1
+    assert txs[0].eur_per_btc == Decimal("28000.00")
+    assert "bundled history" in warnings[0]
+    assert "28000.00 EUR/BTC" in warnings[0]
+
+    # Without any price source the parser refuses to invent one.
+    with pytest.raises(ValueError, match="has no price"):
+        parse_coinbase_json(export)
+
+
+def test_coinbase_json_rejects_non_eur_market(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase Pro fill history": ['
+        '{"Created at": "2023-01-01T10:00:00Z", "Product": "BTC-USD", '
+        '"Side": "buy", "Size": "0.01", "Price": "20000.00"}]}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="only EUR markets"):
+        parse_coinbase_json(export)
+
+
+def test_coinbase_json_rejects_malformed_timestamp(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.5", '
+        '"Time": "not-a-time", "Type": "Buy"}]}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unparseable timestamp"):
+        parse_coinbase_json(export)
+
+
+def test_coinbase_json_cli_import(tmp_path: Path) -> None:
+    import csv
+
+    from utxoproof.cli import main
+
+    out = tmp_path / "manual.csv"
+    assert (
+        main(
+            [
+                "import",
+                "--file",
+                str(FIXTURES / "coinbase_financial_data.json"),
+                "--type",
+                "coinbase",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    with open(out, newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 9
+    assert rows[0]["date"] == "2022-02-01"
+    assert rows[0]["side"] == "BUY"
+    assert rows[0]["eur_per_btc"] == "30000.00"
+    assert any(row["side"] == "DEPOSIT" for row in rows)
+    assert any(row["side"] == "WITHDRAWAL" for row in rows)

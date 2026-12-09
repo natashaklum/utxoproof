@@ -25,7 +25,7 @@ def test_discover_example_tree() -> None:
     }
     assert result["checks"]["labels"] == 4
     assert result["checks"]["bank_rows"] == 6
-    assert result["checks"]["exchange_txs"] == 13
+    assert result["checks"]["exchange_txs"] == 22
     assert result["checks"]["receipts"] == 2
 
 
@@ -85,7 +85,11 @@ def test_offline_run_builds_account_site(tmp_path: Path) -> None:
     assert (data / "reports" / "entities" / "kbc-checking.html").is_file()
     assert (data / "reports" / "exchange" / "index.html").is_file()
     assert (data / "reports" / "exchange" / "bisq.html").is_file()
+    assert (data / "reports" / "exchange" / "coinbase.html").is_file()
     assert (data / "reports" / "exchange" / "old-exchange.html").is_file()
+    coinbase_html = (data / "reports" / "exchange" / "coinbase.html").read_text(encoding="utf-8")
+    assert "CB-FILL-1" in coinbase_html
+    assert "skipped BTC movement of 0.00100000 BTC" in coinbase_html
     assert list((data / "reports" / "exchange" / "receipts" / "bisq").glob("*.pdf"))
     bisq_html = (data / "reports" / "exchange" / "bisq.html").read_text(encoding="utf-8")
     assert "BISQ-2023-0001" in bisq_html
@@ -105,6 +109,7 @@ def test_offline_run_builds_account_site(tmp_path: Path) -> None:
     with zipfile.ZipFile(zips[0]) as archive:
         names = set(archive.namelist())
     assert "sources/accounts/ledger-main/account.toml" in names
+    assert "sources/accounts/coinbase/financial-data.json" in names
     assert "sources/utxoproof.toml" not in names
     assert "intermediate/manual.csv" in names
     assert "intermediate/exchange-links.csv" in names
@@ -120,7 +125,7 @@ def test_offline_run_builds_account_site(tmp_path: Path) -> None:
     labels = db.execute("SELECT COUNT(*) FROM labels").fetchone()[0]
     scripts = db.execute("SELECT COUNT(*) FROM account_scripts").fetchone()[0]
     db.close()
-    assert accounts == 11
+    assert accounts == 12
     assert labels == 4
     assert scripts == 2120  # 3 wallets x 2 chains x 20 + 2 Bisq wallets x 2 chains x 500
     after = {

@@ -1,0 +1,156 @@
+{
+  "Financial Data": {
+    "Account balances": [
+      {
+        "Account_currency": "BTC",
+        "Balance": "0.28700000000000",
+        "Profile_name": "default",
+        "Time": "2025-11-14 00:00:00 UTC"
+      },
+      {
+        "Account_currency": "ETH",
+        "Balance": "1.50000000000000",
+        "Profile_name": "default",
+        "Time": "2025-11-14 00:00:00 UTC"
+      }
+    ],
+    "Bank accounts": [
+      {
+        "Account_number": null,
+        "Account_type": null,
+        "Bank_name": "KBC",
+        "Customer_name": null,
+        "Iban": "BE1234567890",
+        "Swift": "ABCDEFGH"
+      }
+    ],
+    "Coinbase Pro fill history": [
+      {
+        "Created at": "2023-01-10T12:00:00.000Z",
+        "Trade ID": "CB-FILL-1",
+        "Product": "BTC-EUR",
+        "Side": "buy",
+        "Size": "0.02000000",
+        "Size unit": "BTC",
+        "Price": "25000.00",
+        "Total": "500.00",
+        "Fee": "1.25",
+        "Fee currency": "EUR",
+        "Order ID": "CB-ORDER-1",
+        "Profile name": "default"
+      },
+      {
+        "Created at": "2023-03-20T15:30:00.000Z",
+        "Trade ID": "CB-FILL-2",
+        "Product": "BTC-EUR",
+        "Side": "sell",
+        "Size": "0.00500000",
+        "Size unit": "BTC",
+        "Price": "30000.00",
+        "Total": "150.00",
+        "Fee": "0.50",
+        "Fee currency": "EUR",
+        "Order ID": "CB-ORDER-2",
+        "Profile name": "default"
+      }
+    ],
+    "Coinbase Pro transaction history": [
+      {
+        "Account_currency": "BTC",
+        "Amount": "-0.01000000000000",
+        "Balance": "0.27700000000000",
+        "Profile_name": "default",
+        "Time": "2023-06-01 09:00:00 UTC",
+        "Type": "withdrawal",
+        "Tx ID": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "Address": "bc1qexamplewithdrawal"
+      },
+      {
+        "Account_currency": "BTC",
+        "Amount": "0.00300000000000",
+        "Balance": "0.28700000000000",
+        "Profile_name": "default",
+        "Time": "2023-09-01 11:52:51 UTC",
+        "Type": "transfer"
+      }
+    ],
+    "Coinbase transaction history": [
+      {
+        "Account_currency": "BTC",
+        "Amount": "0.10000000",
+        "Balance": "0.10000000",
+        "Time": "2022-02-01 10:00:00 UTC",
+        "Type": "Buy"
+      },
+      {
+        "Account_currency": "EUR",
+        "Amount": "-3000.00",
+        "Balance": "0.00",
+        "Time": "2022-02-01 10:00:00 UTC",
+        "Type": "Buy"
+      },
+      {
+        "ID": "CB-RETAIL-2",
+        "Account_currency": "BTC",
+        "Amount": "0.25000000",
+        "Balance": "0.35000000",
+        "Time": "2022-05-01 09:00:00 UTC",
+        "Type": "Buy",
+        "Price": "20000.00",
+        "Subtotal": "5000.00",
+        "Total": "5010.00",
+        "Fees": "10.00",
+        "Spot Price Currency": "EUR"
+      },
+      {
+        "ID": "CB-RETAIL-3",
+        "Account_currency": "BTC",
+        "Amount": "-0.05000000",
+        "Balance": "0.30000000",
+        "Time": "2022-08-01 13:00:00 UTC",
+        "Type": "Sell",
+        "Price": "32000.00",
+        "Subtotal": "1600.00",
+        "Total": "1595.00",
+        "Fees": "5.00",
+        "Spot Price Currency": "EUR"
+      },
+      {
+        "ID": "CB-RETAIL-4",
+        "Account_currency": "BTC",
+        "Amount": "-0.01000000",
+        "Balance": "0.29000000",
+        "Time": "2022-09-01 18:00:00 UTC",
+        "Type": "Send",
+        "Tx ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "Address": "bc1qexamplesend"
+      },
+      {
+        "ID": "CB-RETAIL-5",
+        "Account_currency": "BTC",
+        "Amount": "0.00200000",
+        "Balance": "0.29200000",
+        "Time": "2022-10-01 08:00:00 UTC",
+        "Type": "Receive"
+      },
+      {
+        "ID": "CB-RETAIL-6",
+        "Account_currency": "BTC",
+        "Amount": "-0.00100000",
+        "Balance": "0.29100000",
+        "Time": "2022-11-01 12:00:00 UTC",
+        "Type": "Convert"
+      },
+      {
+        "ID": "CB-RETAIL-ETH",
+        "Account_currency": "ETH",
+        "Amount": "0.50000000",
+        "Balance": "0.50000000",
+        "Time": "2022-12-01 12:00:00 UTC",
+        "Type": "Buy",
+        "Price": "1500.00",
+        "Total": "750.00"
+      }
+    ]
+  }
+}

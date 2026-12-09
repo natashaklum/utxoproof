@@ -210,6 +210,12 @@ exchange = "kraken"
 ledgers = ["ledgers.csv"]
 trades = ["trades.csv"]
 
+# accounts/coinbase/account.toml
+kind = "exchange"
+label = "Coinbase"
+exchange = "coinbase"
+transactions = "financial-data.json"   # or a retail transaction-history CSV
+
 # accounts/bisq/account.toml
 kind = "exchange"
 label = "Bisq"
@@ -613,8 +619,8 @@ Copy `utxoproof.example.toml` and review its sections:
 ## 4. Flow A — exchange history to tax report
 
 Export your history (Kraken: ledgers.csv **and** trades.csv — see below;
-Coinbase: transaction history; Binance: trade history; Bisq: trade history)
-and convert it:
+Coinbase: transaction-history CSV or the old `Financial Data` JSON; Binance:
+trade history; Bisq: trade history) and convert it:
 
 ```bash
 .venv/bin/utxoproof import --file ~/kraken_ledgers.csv --type kraken \
@@ -624,8 +630,9 @@ and convert it:
 Supported `--type` values: `kraken`, `coinbase`, `binance`, `bisq` (tagged
 non-KYC), plus Belgian banks `ing`, `kbc`, `bnp`, `belfius`, `argenta` (these
 produce bank-row CSVs for fiat-leg review, not trade rows). `--kyc` overrides
-the exchange default. All non-Kraken shapes are best-effort — check the first
-converted rows by eye before trusting a full year.
+the exchange default. The Coinbase parser sniffs CSV vs. the old JSON shape, so
+`--file` may point at either. All non-Kraken shapes are best-effort — check the
+first converted rows by eye before trusting a full year.
 
 Deposits (transfers-in, staking rewards, exchange credits) enter the cost
 pool at receipt-date value: stated price first, otherwise `--price-history`
@@ -669,6 +676,31 @@ trades (lone legs stay visible as cashflow, gains never invented);
 `adjustment` (delisting conversions) prices off its fiat leg; `earn` rewards
 and `invite bonus` book as income while allocation-style subtypes
 (`spottostaking`, `migration`, …) are internal moves, not income.
+
+### Coinbase: retail CSV or old `Financial Data` JSON
+
+Name the export in `transactions`; v8 and `utxoproof import --type coinbase`
+both auto-detect the file shape. The old account-data export is JSON with a
+top-level `Financial Data` object and sections such as `Coinbase Pro fill
+history`, `Coinbase Pro transaction history` and `Coinbase transaction
+history`. Section names drift between vintages, so the parser discovers lists
+structurally and ignores bank-account and balance blocks.
+
+- Fill rows supply the execution price, fee and EUR/BTC market directly.
+- Ledger rows are paired with their opposite fiat leg on the same timestamp to
+  recover an unpriced buy/sell. If no fiat leg or stated price exists, the
+  bundled BTC/EUR close is used and the import emits a warning naming the row
+  and price. Without a price source the parser raises instead of inventing one.
+- `transfer`, `deposit`, `send` and `withdrawal` rows become DEPOSIT or
+  WITHDRAWAL by sign. A transaction id/address is kept for the exchange review
+  and provenance link; rows without one stay visible as review warnings.
+- Rows in other assets (ETH, …) and fiat legs are skipped. Non-EUR markets are
+  rejected rather than treated as EUR.
+
+Unknown BTC movements (`Convert`, for example) are skipped with a warning; they
+never become a guessed trade or price. Duplicate transfer legs across sections
+(including a move between retail and Pro) are de-duplicated on
+date/kind/amount/txid.
 
 ### Bisq: trade history, transfers and SEPA receipts
 

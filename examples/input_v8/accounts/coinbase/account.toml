@@ -1,0 +1,5 @@
+kind = "exchange"
+label = "Coinbase (old JSON export)"
+exchange = "coinbase"
+transactions = "financial-data.json"
+tags = ["kyc"]

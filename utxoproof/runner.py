@@ -199,6 +199,15 @@ def discover(input_dir: str | Path, online: bool = False) -> dict[str, Any]:
                             checks["receipts"] += 1
                         except ValueError as exc:
                             warnings.append(str(exc))
+                elif account.exchange == "coinbase":
+                    from utxoproof.cli import load_price_history
+                    from utxoproof.coinbase_csv import parse_coinbase_file
+
+                    price_at = load_price_history(None)
+                    for export in account.transactions:
+                        txs, export_warnings = parse_coinbase_file(export, btc_eur=price_at)
+                        checks["exchange_txs"] += len(txs)
+                        warnings.extend(export_warnings)
                 else:
                     from utxoproof.manual_exchange import parse_manual_events
 
@@ -518,6 +527,7 @@ def _write_manual(registry: Registry, out_dir: Path, price_at: Any) -> ExchangeI
     """Parse every exchange adapter and write one manual CSV for compute/report."""
     from utxoproof.bisq_csv import parse_bisq_trade_history, parse_bisq_transactions
     from utxoproof.bisq_receipts import parse_bisq_receipt
+    from utxoproof.coinbase_csv import parse_coinbase_file
     from utxoproof.evidence import sha256_file
     from utxoproof.exchange import to_manual_csv_rows
     from utxoproof.kraken_csv import parse_kraken_ledgers
@@ -568,6 +578,13 @@ def _write_manual(registry: Registry, out_dir: Path, price_at: Any) -> ExchangeI
                 receipt.account_id = account.id
                 receipt.sha256 = sha256_file(receipt_file)
                 result.receipts.append(receipt)
+        elif account.exchange == "coinbase":
+            for export in account.transactions:
+                account_txs, export_warnings = parse_coinbase_file(export, btc_eur=price_at)
+                for tx in account_txs:
+                    tx.account_id = account.id
+                result.transactions.extend(account_txs)
+                result.warnings.extend(export_warnings)
         else:
             for event_file in account.events:
                 account_txs = parse_manual_events(event_file, account.path)

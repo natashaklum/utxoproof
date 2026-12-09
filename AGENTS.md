@@ -154,9 +154,11 @@ DaLI is intentionally absent until its sprints (needs a C toolchain).
   `~/.utxoproof`); `--db`/`--evidence-dir` override per call.
 - v8 examples live in `examples/input_v8/`; `tests/test_runner.py` covers
   discovery/plan/offline run and `tests/test_run_wrapper.py` covers the thin
-  `run.sh`. `accounts/bisq/` (real headers + synthetic SEPA PDFs) and
+  `run.sh`. `accounts/bisq/` (real headers + synthetic SEPA PDFs),
+  `accounts/coinbase/` (old `Financial Data` JSON) and
   `accounts/old-exchange/` (manual events + `.eml` evidence) exercise the
-  exchange review; `tests/test_bisq_receipts.py` covers both. Legacy
+  exchange review; `tests/test_bisq_receipts.py` covers Bisq and manual
+  evidence, `tests/test_exchanges.py` covers the Coinbase JSON shapes. Legacy
   `run_legacy.sh` is covered by `tests/test_run_scripts.py`
   (`MODE=prepare` stops on shortfalls unless `ALLOW_SHORTFALLS=1`,
   `MODE=refresh` idempotent, `MODE=clean` lists generated artifacts and deletes
@@ -200,10 +202,14 @@ DaLI is intentionally absent until its sprints (needs a C toolchain).
   example at `utxoproof.example.toml`). `utxoproof report --config` applies
   communal rate + classifier flags. Progressive speculator rates are NOT
   computed (needs annual bracket table); the report says so.
-- Exchanges: v8 account adapters are `kraken`, `bisq`, `manual`
+- Exchanges: v8 account adapters are `kraken`, `bisq`, `coinbase`, `manual`
   (`accounts.SUPPORTED_EXCHANGES`). `kraken_csv` / `coinbase_csv` /
   `binance_csv` / `bisq_csv` yield `exchange.ExchangeTx`; the legacy
-  `import` path still accepts all four. `bisq_csv` reads real
+  `import` path still accepts all four. `coinbase_csv` auto-detects the retail
+  CSV or an old `Financial Data` JSON export (`parse_coinbase_file`), pairs
+  unpriced BTC ledger rows with their fiat leg, and warns before falling back
+  to bundled history; v8 uses the `transactions = "..."` manifest key.
+  `bisq_csv` reads real
   `tradeHistory.csv`/`transactions.csv` headers, keeps completed trades only,
   values `EURBTC` at the stated price and `XMRBTC`/`ETHBTC` at the bundled
   BTC/EUR close (altcoin leg stays evidence), and tags non-KYC.

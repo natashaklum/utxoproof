@@ -227,6 +227,7 @@ def _build_v8_demo(out: Path) -> list[tuple[str, str]]:
         ("v8 bank review", "v8/bank/bank.html"),
         ("v8 exchange review", "v8/exchange/index.html"),
         ("v8 Bisq trades + SEPA receipts", "v8/exchange/bisq.html"),
+        ("v8 Coinbase JSON export", "v8/exchange/coinbase.html"),
         ("v8 Bisq legacy wallet", "v8/entities/bisq-wallet-legacy.html"),
         ("v8 Bisq segwit wallet", "v8/entities/bisq-wallet-segwit.html"),
         ("v8 manual old-exchange events", "v8/exchange/old-exchange.html"),
