@@ -157,6 +157,75 @@ def test_coinbase_financial_data_json() -> None:
     ]
 
 
+def test_coinbase_pro_match_rows_are_trades(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase Pro transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.5", "Balance": "0.5", '
+        '"Profile_name": "default", "Time": "2023-04-02 10:00:00 UTC", "Type": "match"}, '
+        '{"Account_currency": "EUR", "Amount": "-15000.00", "Balance": "0", '
+        '"Profile_name": "default", "Time": "2023-04-02 10:00:00 UTC", "Type": "match"}, '
+        '{"Account_currency": "BTC", "Amount": "-0.1", "Balance": "0.4", '
+        '"Profile_name": "default", "Time": "2023-04-03 10:00:00 UTC", "Type": "match"}, '
+        '{"Account_currency": "EUR", "Amount": "3500.00", "Balance": "3500", '
+        '"Profile_name": "default", "Time": "2023-04-03 10:00:00 UTC", "Type": "match"}, '
+        '{"Account_currency": "ETH", "Amount": "1.5", "Balance": "1.5", '
+        '"Profile_name": "default", "Time": "2023-04-03 10:00:00 UTC", "Type": "match"}'
+        "]}}",
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export)
+    assert warnings == []
+    assert [(tx.kind, tx.btc, tx.eur_per_btc, tx.quote_amount) for tx in txs] == [
+        ("BUY", Decimal("0.5"), Decimal("30000.00"), Decimal("15000.00")),
+        ("SELL", Decimal("0.1"), Decimal("35000.00"), Decimal("3500.00")),
+    ]
+    assert txs[0].fiat_amount == Decimal("15000.00")
+    assert "match ledger row" in txs[0].details
+    assert all(tx.market == "BTC/EUR" for tx in txs)
+
+
+def test_coinbase_match_conversion_is_not_a_trade(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase Pro transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.2", "Time": "2023-05-01 10:00:00 UTC", '
+        '"Type": "match_conversion"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export)
+    assert txs == []
+    assert warnings == [
+        "financial-data.json:Coinbase Pro transaction history:row:1: "
+        "skipped BTC movement of 0.2 BTC with unknown type"
+    ]
+
+
+def test_coinbase_match_dedupes_against_fill_history(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {'
+        '"Coinbase Pro fill history": ['
+        '{"Created at": "2023-01-01T10:00:00Z", "Trade ID": "F1", '
+        '"Product": "BTC-EUR", "Side": "buy", "Size": "0.01", '
+        '"Price": "20000.00", "Total": "200.00"}], '
+        '"Coinbase Pro transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.01", '
+        '"Time": "2023-01-01 10:00:00 UTC", "Type": "match"}, '
+        '{"Account_currency": "EUR", "Amount": "-200.00", '
+        '"Time": "2023-01-01 10:00:00 UTC", "Type": "match"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export)
+    assert warnings == []
+    assert len(txs) == 1
+    assert (txs[0].kind, txs[0].eur_per_btc, txs[0].refid) == (
+        "BUY",
+        Decimal("20000.00"),
+        "coinbase-F1",
+    )
+
+
 def test_coinbase_file_sniffs_csv_and_json() -> None:
     csv_txs, csv_warnings = parse_coinbase_file(FIXTURES / "coinbase_2023.csv")
     json_txs, json_warnings = parse_coinbase_file(FIXTURES / "coinbase_financial_data.json")

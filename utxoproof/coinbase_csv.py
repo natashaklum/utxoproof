@@ -9,8 +9,10 @@ than trades.
 
 Both shapes become the shared :class:`~utxoproof.exchange.ExchangeTx` records.
 Only BTC legs enter the pool; fiat ledger rows are used to derive a price for a
-paired BTC buy/sell when the export has no separate fill history. Unknown BTC
-movements stay visible as warnings instead of being guessed.
+paired BTC buy/sell when the export has no separate fill history. Coinbase Pro
+labels both legs of a trade ``match``; the signed BTC leg becomes BUY/SELL and
+the opposite EUR leg on the same timestamp supplies the exact fiat amount.
+Unknown BTC movements stay visible as warnings instead of being guessed.
 
 CSV shape (UNVERIFIED against a live export; designed for easy correction)::
 
@@ -303,6 +305,12 @@ def _json_kind(value: object | None) -> str:
         return "DEPOSIT"
     if "transfer" in text:
         return "TRANSFER"
+    if text == "match" or text.endswith("_match"):
+        # Coinbase Pro ledger rows label every trade leg "match" (OTC/RFQ
+        # matches included). The BTC leg's sign says whether it was bought or
+        # sold; the EUR leg supplies price. "match_conversion" is a fiat or
+        # stablecoin conversion, not a BTC trade, so it stays unknown.
+        return "MATCH"
     return ""
 
 
@@ -533,7 +541,7 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
     )
 
 
-def _duplicate_of_fill(row: _LedgerRow, fills: list[ExchangeTx]) -> bool:
+def _duplicate_of_fill(row: _LedgerRow, fills: list[ExchangeTx], kind: str) -> bool:
     """True when a ledger trade is the same event as a parsed fill row.
 
     The old export can carry one trade twice (a fill section plus a transaction
@@ -542,7 +550,7 @@ def _duplicate_of_fill(row: _LedgerRow, fills: list[ExchangeTx]) -> bool:
     separate trades keep their own rows.
     """
     for fill in fills:
-        if fill.date != row.date or fill.kind != row.kind or fill.btc != abs(row.amount):
+        if fill.date != row.date or fill.kind != kind or fill.btc != abs(row.amount):
             continue
         if row.price and row.price != fill.eur_per_btc:
             continue
@@ -550,8 +558,10 @@ def _duplicate_of_fill(row: _LedgerRow, fills: list[ExchangeTx]) -> bool:
     return False
 
 
-def _paired_price(row: _LedgerRow, ledger_rows: list[_LedgerRow]) -> Decimal | None:
-    """Derive a trade price from the matching fiat leg of an account ledger."""
+def _paired_fiat_leg(
+    row: _LedgerRow, ledger_rows: list[_LedgerRow]
+) -> tuple[Decimal, Decimal] | None:
+    """Derive a unit price and fiat amount from the matching ledger leg."""
     candidates: list[Decimal] = []
     for other in ledger_rows:
         if other is row or other.asset == "BTC" or other.amount == 0:
@@ -570,9 +580,10 @@ def _paired_price(row: _LedgerRow, ledger_rows: list[_LedgerRow]) -> Decimal | N
         candidates.append(abs(other.amount))
     if len(candidates) != 1:
         return None
-    # Fiat legs are EUR here; cents are the meaningful precision and avoid
-    # scientific notation leaking into cashflow CSVs and reports.
-    return (candidates[0] / abs(row.amount)).quantize(Decimal("0.01"))
+    # Fiat legs are EUR here; cents are the meaningful precision for the unit
+    # price, while the quoted amount keeps the exact euro leg for bank matching.
+    price = (candidates[0] / abs(row.amount)).quantize(Decimal("0.01"))
+    return price, candidates[0]
 
 
 def _ledger_to_tx(
@@ -592,46 +603,52 @@ def _ledger_to_tx(
     if not row.kind:
         warnings.append(f"{where}: skipped BTC movement of {btc} BTC with unknown type")
         return None
-    if row.kind in ("BUY", "SELL"):
-        if _duplicate_of_fill(row, fills):
+    kind = row.kind
+    if kind == "MATCH":
+        kind = "BUY" if row.amount > 0 else "SELL"
+    if kind in ("BUY", "SELL"):
+        if _duplicate_of_fill(row, fills, kind):
             return None
         quote = row.quote_currency
         if quote != "EUR":
             raise ValueError(f"{where}: only EUR markets are supported (got {quote})")
         price = row.price
+        paired_amount: Decimal | None = None
         pricing = "stated price"
         if price == 0:
-            paired = _paired_price(row, ledger_rows)
+            paired = _paired_fiat_leg(row, ledger_rows)
             if paired is not None:
-                price = paired
+                price, paired_amount = paired
                 pricing = "price implied by paired fiat row"
             elif price_at is not None:
                 price = price_at(row.date)
                 pricing = f"bundled BTC/EUR close {price}"
                 warnings.append(
-                    f"{where}: no stated price for {row.kind} {btc} BTC; "
+                    f"{where}: no stated price for {kind} {btc} BTC; "
                     f"valued at {price} EUR/BTC from bundled history"
                 )
             else:
                 raise ValueError(
-                    f"{where}: {row.kind} {btc} BTC on {row.date.isoformat()} has no price; "
+                    f"{where}: {kind} {btc} BTC on {row.date.isoformat()} has no price; "
                     "include a fill/trade section or pass bundled price history"
                 )
-        quote_amount = row.quote_amount or btc * price
+        quote_amount = paired_amount or row.quote_amount or btc * price
         details = [pricing]
+        if row.kind == "MATCH":
+            details.append("Coinbase Pro match ledger row")
         if row.profile:
             details.append(f"profile {row.profile}")
         if row.details:
             details.append(row.details)
         return ExchangeTx(
             row.date,
-            row.kind,
+            kind,
             btc,
             price,
             row.fee,
             row.refid,
             exchange=EXCHANGE,
-            source_label=f"Coinbase {row.kind.lower()} {btc} BTC ({row.section})",
+            source_label=f"Coinbase {kind.lower()} {btc} BTC ({row.section})",
             source_evidence=f"{path.name}:{row.section}:row:{row.index + 1}",
             trade_refs=(row.refid,),
             market=f"BTC/{quote}",

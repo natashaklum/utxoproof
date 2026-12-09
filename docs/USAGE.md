@@ -687,10 +687,15 @@ history`. Section names drift between vintages, so the parser discovers lists
 structurally and ignores bank-account and balance blocks.
 
 - Fill rows supply the execution price, fee and EUR/BTC market directly.
-- Ledger rows are paired with their opposite fiat leg on the same timestamp to
-  recover an unpriced buy/sell. If no fiat leg or stated price exists, the
-  bundled BTC/EUR close is used and the import emits a warning naming the row
-  and price. Without a price source the parser raises instead of inventing one.
+- Coinbase Pro ledger rows typed `match` are the two legs of a trade. The
+  signed BTC leg becomes a BUY or SELL; the opposite EUR `match` row on the
+  same timestamp supplies the exact EUR leg and unit price. A `match` that
+  repeats a fill (same date, side and BTC amount) is dropped as a duplicate.
+- Other ledger rows are paired with their opposite fiat leg on the same
+  timestamp to recover an unpriced buy/sell. If no fiat leg or stated price
+  exists, the bundled BTC/EUR close is used and the import emits a warning
+  naming the row and price. Without a price source the parser raises instead
+  of inventing one.
 - `transfer`, `deposit`, `send` and `withdrawal` rows become DEPOSIT or
   WITHDRAWAL by sign. A transaction id/address is kept for the exchange review
   and provenance link; rows without one stay visible as review warnings.

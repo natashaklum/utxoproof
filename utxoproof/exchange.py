@@ -64,7 +64,14 @@ class ExchangeTx:
 
     @property
     def fiat_amount(self) -> Decimal:
-        """Absolute fiat leg implied by price (fees excluded)."""
+        """Absolute fiat leg (fees excluded).
+
+        A stated EUR quote amount is the exact bank-leg figure; otherwise fall
+        back to the BTC amount times the unit price. Crypto-crypto trades stay
+        on the price side because their quote leg is not fiat.
+        """
+        if self.has_fiat_leg and self.quote_currency == "EUR" and self.quote_amount:
+            return abs(self.quote_amount)
         return abs(self.btc * self.eur_per_btc)
 
 
