@@ -53,7 +53,7 @@ def test_bisq_is_non_kyc_and_reads_real_headers(tmp_path: Path) -> None:
         ("SELL", "non_kyc"),  # Buy XMR == sell BTC on a crypto market
     ]
     assert txs[0].source_type == "p2p_purchase"
-    assert txs[0].market == "EUR/BTC"
+    assert txs[0].market == "BTC/EUR"
     assert txs[0].has_fiat_leg is True
     assert txs[2].market == "XMR/BTC"
     assert txs[2].quote_currency == "XMR"

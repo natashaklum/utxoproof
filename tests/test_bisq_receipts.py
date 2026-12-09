@@ -28,7 +28,7 @@ def test_bisq_timestamp_with_narrow_no_break_space(tmp_path: Path) -> None:
     path.write_text(
         "Trade ID,Date/Time,Market,Price,Amount in BTC,Amount,Currency,"
         "Offer type,Status\n"
-        'X,"Sep 11, 2025 21:19:45\u202fPM",EUR/BTC,28000,0.1,2800,EUR,'
+        'X,"Sep 11, 2025 21:19:45\u202fPM",BTC/EUR,28000,0.1,2800,EUR,'
         "Buy BTC,Completed\n",
         encoding="utf-8",
     )
@@ -83,6 +83,31 @@ def test_receipts_match_trades_and_bank_rows() -> None:
     ]
     assert matches[0].bank is not None
     assert matches[0].bank.amount_eur == Decimal("-308.50")
+
+
+def test_receipt_matches_within_wider_date_window(tmp_path: Path) -> None:
+    trades, _warnings = parse_bisq_trade_history(
+        BISQ / "tradeHistory.csv", btc_eur=lambda _day: Decimal("30000")
+    )
+    source = next((BISQ / "receipts").glob("20230227_*.pdf"))
+    # SEPA settlement can land six days after the trade date.
+    later = tmp_path / source.name.replace("20230227", "20230305")
+    shutil.copy2(source, later)
+    matches, _warnings = match_receipts([parse_bisq_receipt(later)], trades, [])
+    assert matches[0].trade is not None
+    assert matches[0].trade.refid == "BISQ-2023-0001"
+    assert "date -6d" in (matches[0].reasons or [])
+
+
+def test_receipt_requires_exact_btc_amount() -> None:
+    receipt = parse_bisq_receipt(next((BISQ / "receipts").glob("20230227_*.pdf")))
+    receipt.btc += Decimal("0.00000001")
+    trades, _warnings = parse_bisq_trade_history(
+        BISQ / "tradeHistory.csv", btc_eur=lambda _day: Decimal("30000")
+    )
+    matches, warnings = match_receipts([receipt], trades, [])
+    assert matches[0].tier == "unmatched"
+    assert any("no matching Bisq trade" in warning for warning in warnings)
 
 
 def test_unmatched_receipt_is_reported(tmp_path: Path) -> None:

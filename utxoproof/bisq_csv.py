@@ -238,7 +238,7 @@ def parse_bisq_trade_history(
             offer = _pick(row, ["Offer type", "Direction", "Type", "Offer Type"])
             if not market:
                 if currency == "EUR":
-                    market = "EUR/BTC"
+                    market = "BTC/EUR"
                 else:
                     market = f"{currency}/BTC"
             if not _has_btc_market(market):

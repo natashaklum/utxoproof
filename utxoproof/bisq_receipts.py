@@ -140,10 +140,6 @@ def parse_bisq_receipt(path: str | Path) -> BisqReceipt:
     )
 
 
-def _market_key(value: str) -> str:
-    return value.upper().replace("/", "").replace("-", "")
-
-
 def _within(actual: Decimal, expected: Decimal, exact: Decimal, relative: Decimal) -> str | None:
     delta = abs(actual - expected)
     if delta <= exact:
@@ -157,7 +153,7 @@ def match_receipts(
     receipts: list[BisqReceipt],
     trades: list[ExchangeTx],
     bank_matches: list[FiatMatch] | None = None,
-    window_days: int = 4,
+    window_days: int = 7,
 ) -> tuple[list[ReceiptMatch], list[str]]:
     """Link receipts to EUR trades and the bank rows those trades matched."""
     bank_by_trade = {id(match.tx): match.bank for match in bank_matches or []}
@@ -176,34 +172,37 @@ def match_receipts(
             offset = (trade.date - receipt.date).days
             if abs(offset) > window_days:
                 continue
-            if _market_key(receipt.market) != _market_key(trade.market):
+            # Match on the fiat leg, not the display order: Bisq writes
+            # "BTC/EUR" in tradeHistory.csv while receipt filenames use
+            # "EURBTC". Both describe the same EUR market.
+            if receipt.currency.upper() != (trade.quote_currency or "").upper():
                 continue
-            btc_tier = _within(receipt.btc, trade.btc, Decimal("0.00000001"), Decimal("0.005"))
+            # Bitcoins are exact: the receipt amount is the on-chain amount that
+            # matters, so never accept a rounded or fee-adjusted neighbour.
+            if receipt.btc != trade.btc:
+                continue
             price_tier = _within(
                 receipt.price_eur, trade.eur_per_btc, Decimal("0.01"), Decimal("0.005")
             )
-            if btc_tier is None or price_tier is None:
+            if price_tier is None:
                 continue
             reasons = [
                 f"date {offset:+d}d",
-                (
-                    f"BTC {receipt.btc} exact"
-                    if btc_tier == "exact"
-                    else f"BTC {receipt.btc} ~Δ{abs(receipt.btc - trade.btc)}"
-                ),
+                f"BTC {receipt.btc} exact",
                 (
                     f"price {receipt.price_eur} exact"
                     if price_tier == "exact"
                     else f"price {receipt.price_eur} ~Δ{abs(receipt.price_eur - trade.eur_per_btc)}"
                 ),
             ]
-            tier = "exact" if btc_tier == price_tier == "exact" else "approximate"
+            tier = "exact" if price_tier == "exact" else "approximate"
             candidates.append((trade, tier, reasons))
         if not candidates:
             matches.append(ReceiptMatch(receipt, tier="unmatched", reasons=["no trade match"]))
             warnings.append(
-                f"receipt {receipt.filename}: no matching Bisq trade "
-                f"(date/BTC/price within ±{window_days}d)"
+                f"receipt {receipt.filename}: no matching Bisq trade for "
+                f"{receipt.btc} BTC at {receipt.price_eur} EUR/BTC on "
+                f"{receipt.date.isoformat()} ({receipt.market}, ±{window_days}d)"
             )
             continue
         exact = [candidate for candidate in candidates if candidate[1] == "exact"]

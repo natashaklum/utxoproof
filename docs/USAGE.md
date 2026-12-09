@@ -691,7 +691,7 @@ SEPA receipts are PDFs named by Bisq with the transfer metadata, e.g.
 `20260226_ES…_BSCHES…_FIRSTNAME_LASTNAME_1234_EUR_0.01234_BTC_123456.78_EURBTC_export_BE….pdf`.
 The receipt parser reads the date, EUR/BTC price, BTC amount, market,
 counterparty IBAN/BIC and reference from the filename, then matches it to an
-EUR trade (date ±4 days, BTC and price within rounding tolerance) and to the
+EUR trade (date ±7 days, exact BTC amount, price within rounding tolerance) and to the
 bank row that trade already matched. PDF contents are not parsed; the file is
 copied next to the exchange report and into the evidence ZIP. An unmatched or
 ambiguous receipt stays red for manual review instead of being guessed.
