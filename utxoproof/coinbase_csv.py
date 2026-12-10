@@ -80,6 +80,8 @@ class _LedgerRow:
     fee_amount: Decimal
     fee_currency: str
     refid: str
+    trade_id: str
+    link_id: str
     txid: str
     address: str
     profile: str
@@ -96,6 +98,7 @@ class _FiatLeg:
     eur_amount: Decimal
     eur_per_unit: Decimal
     price: Decimal
+    match: str = "same timestamp"
 
 
 def _pick(row: dict[str, str], names: list[str]) -> str:
@@ -383,6 +386,28 @@ def _fee_eur(
     return amount * rate
 
 
+def _json_trade_id(row: JsonDict) -> str:
+    return _text(_json_pick(row, "Trade ID", "Trade Id", "trade_id"))
+
+
+def _json_link_id(row: JsonDict) -> str:
+    """Trade/order/transfer id shared by the two ledger legs of one event."""
+    return _text(
+        _json_pick(
+            row,
+            "Trade ID",
+            "Trade Id",
+            "trade_id",
+            "Order ID",
+            "Order Id",
+            "OrderID",
+            "Transfer ID",
+            "Transfer Id",
+            "transfer_id",
+        )
+    ).lower()
+
+
 def _json_refid(row: JsonDict, section: str, index: int) -> str:
     raw = _text(
         _json_pick(
@@ -558,6 +583,8 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
                 fee_amount=Decimal("0"),
                 fee_currency="",
                 refid=_json_refid(row, section, index),
+                trade_id=_json_trade_id(row),
+                link_id=_json_link_id(row),
                 txid="",
                 address="",
                 profile=_text(_json_pick(row, "Profile_name", "Profile name", "Profile")),
@@ -575,14 +602,34 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
         return None
     price = abs(
         _json_decimal(
-            _json_pick(row, "Price", "Unit Price", "Spot Price", "Spot Price at Transaction"),
+            _json_pick(
+                row,
+                "Price",
+                "Unit Price",
+                "Price Per Unit",
+                "Spot Price",
+                "Spot Price at Transaction",
+            ),
             "price",
             where,
         )
     )
     quote = _json_quote(row, asset)
     quote_amount = abs(
-        _json_decimal(_json_pick(row, "Subtotal", "Total", "Cost"), "quote amount", where)
+        _json_decimal(
+            _json_pick(
+                row,
+                "Subtotal",
+                "Total",
+                "Cost",
+                "Total (inclusive of fees)",
+                "Total (inclusive of fees and/or spread)",
+                "Fiat Amount",
+                "Native Amount",
+            ),
+            "quote amount",
+            where,
+        )
     )
     fee_amount, fee_currency = _json_fee_parts(row, where)
     return _LedgerRow(
@@ -599,6 +646,8 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
         fee_amount=fee_amount,
         fee_currency=fee_currency,
         refid=_json_refid(row, section, index),
+        trade_id=_json_trade_id(row),
+        link_id=_json_link_id(row),
         txid=_text(
             _json_pick(
                 row,
@@ -627,11 +676,16 @@ def _duplicate_of_fill(
     """True when a ledger trade is the same event as a parsed fill row.
 
     The old export can carry one trade twice (a fill section plus a transaction
-    ledger). A same-day, same-side, same-size row is only treated as a duplicate
-    when its stated price agrees with the fill (or is absent); two genuinely
-    separate trades keep their own rows. Prices are compared in EUR because a
-    legacy USD row and its fill reach the parser in the same currency.
+    ledger). A shared trade id is decisive; otherwise a same-day, same-side,
+    same-size row is only treated as a duplicate when its stated price agrees
+    with the fill (or is absent). Two genuinely separate trades keep their own
+    rows. Prices are compared in EUR because a legacy USD row and its fill reach
+    the parser in the same currency.
     """
+    if row.trade_id:
+        wanted = {row.trade_id.lower(), f"coinbase-{row.trade_id.lower()}"}
+        if any(fill.refid.lower() in wanted for fill in fills):
+            return True
     for fill in fills:
         if fill.date != row.date or fill.kind != kind or fill.btc != abs(row.amount):
             continue
@@ -646,6 +700,26 @@ def _duplicate_of_fill(
     return False
 
 
+def _fiat_leg_candidates(row: _LedgerRow, ledger_rows: list[_LedgerRow]) -> list[_LedgerRow]:
+    """Opposite-sign fiat rows that could be the counter-leg of ``row``."""
+    candidates: list[_LedgerRow] = []
+    for other in ledger_rows:
+        if other is row or other.amount == 0:
+            continue
+        if other.asset not in FIAT_ASSETS:
+            continue
+        if row.profile and other.profile and row.profile != other.profile:
+            continue
+        # Only a trade leg can explain a BTC trade; fee/convert rows with an
+        # unknown type share the timestamp but are not a fiat counter-leg.
+        if other.kind not in ("BUY", "SELL", "MATCH"):
+            continue
+        if other.amount * row.amount >= 0:
+            continue
+        candidates.append(other)
+    return candidates
+
+
 def _paired_fiat_leg(
     row: _LedgerRow,
     ledger_rows: list[_LedgerRow],
@@ -656,37 +730,44 @@ def _paired_fiat_leg(
 
     Coinbase's fiat-side label is not authoritative (a sale can appear as
     ``Sell`` on BTC and ``Buy`` on the fiat account), so pairing uses the same
-    timestamp, opposite sign and a unique candidate. Pre-2014 Coinbase sold
-    BTC for USD; that leg is converted with the bundled ECB history.
+    timestamp, opposite sign and a unique candidate. A shared trade/order id is
+    stronger than the timestamp; exports that split the two legs into different
+    sections sometimes shift one timestamp, so the same calendar day is the
+    last conservative fallback. Pre-2014 Coinbase sold BTC for USD; that leg is
+    converted with the bundled ECB history.
     """
-    candidates: list[_LedgerRow] = []
-    for other in ledger_rows:
-        if other is row or other.amount == 0:
-            continue
-        if other.asset not in FIAT_ASSETS:
-            continue
-        # Only a trade leg can explain a BTC trade; fee/convert rows with an
-        # unknown type share the timestamp but are not a fiat counter-leg.
-        if other.kind not in ("BUY", "SELL", "MATCH"):
-            continue
-        if row.timestamp is not None and other.timestamp is not None:
-            if other.timestamp != row.timestamp:
-                continue
-        elif other.date != row.date:
-            continue
-        if other.amount * row.amount >= 0:
-            continue
-        candidates.append(other)
-    if len(candidates) != 1:
+    candidates = _fiat_leg_candidates(row, ledger_rows)
+    if not candidates:
         return None
-    other = candidates[0]
-    amount = abs(other.amount)
-    rate = _fiat_rate(other.asset, other.date, fiat_eur, where)
-    eur_amount = amount * rate
-    # Cents are the meaningful precision for the unit price; the EUR amount
-    # keeps its exact converted value for cashflow and bank matching.
-    price = (eur_amount / abs(row.amount)).quantize(Decimal("0.01"))
-    return _FiatLeg(other.asset, amount, eur_amount, rate, price)
+
+    tiers: list[tuple[str, list[_LedgerRow]]] = []
+    if row.link_id:
+        tiers.append(
+            (
+                "same trade id",
+                [other for other in candidates if other.link_id == row.link_id],
+            )
+        )
+    if row.timestamp is not None:
+        tiers.append(
+            (
+                "same timestamp",
+                [other for other in candidates if other.timestamp == row.timestamp],
+            )
+        )
+    tiers.append(("same date", [other for other in candidates if other.date == row.date]))
+    for match, tier in tiers:
+        if len(tier) != 1:
+            continue
+        other = tier[0]
+        amount = abs(other.amount)
+        rate = _fiat_rate(other.asset, other.date, fiat_eur, where)
+        eur_amount = amount * rate
+        # Cents are the meaningful precision for the unit price; the EUR amount
+        # keeps its exact converted value for cashflow and bank matching.
+        price = (eur_amount / abs(row.amount)).quantize(Decimal("0.01"))
+        return _FiatLeg(other.asset, amount, eur_amount, rate, price, match)
+    return None
 
 
 def _ledger_to_tx(
@@ -733,6 +814,8 @@ def _ledger_to_tx(
                 else:
                     pricing = f"price implied by paired {paired.currency} row"
                     converted = paired
+                if paired.match != "same timestamp":
+                    pricing = f"{pricing} ({paired.match})"
             elif row.quote_amount > 0:
                 row_total = row.quote_amount
                 price = row_total / btc
@@ -741,9 +824,14 @@ def _ledger_to_tx(
                 price = price_at(row.date)
                 market_currency = "EUR"
                 pricing = f"bundled BTC/EUR close {price}"
+                fiat_candidates = _fiat_leg_candidates(row, ledger_rows)
+                if fiat_candidates:
+                    note = f"{len(fiat_candidates)} opposite fiat ledger row(s) but no unique match"
+                else:
+                    note = "no opposite fiat ledger row"
                 warnings.append(
                     f"{where}: no stated price for {kind} {btc} BTC; "
-                    f"valued at {price} EUR/BTC from bundled history"
+                    f"valued at {price} EUR/BTC from bundled history ({note})"
                 )
             else:
                 raise ValueError(

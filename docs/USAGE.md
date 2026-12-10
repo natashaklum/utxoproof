@@ -691,15 +691,18 @@ structurally and ignores bank-account and balance blocks.
 - Coinbase Pro ledger rows typed `match` are the two legs of a trade. The
   signed BTC leg becomes a BUY or SELL; the opposite EUR `match` row on the
   same timestamp supplies the exact EUR leg and unit price. A `match` that
-  repeats a fill (same date, side and BTC amount) is dropped as a duplicate.
-- Other ledger rows are paired with their opposite fiat leg on the same
-  timestamp to recover an unpriced buy/sell. A pre-2014 Coinbase account can
-  carry a USD leg; it is converted with the bundled ECB USD/EUR rate (latest
-  publication on or before the trade date) and the conversion is named in the
-  row details. Without a fiat leg, a stated `Subtotal`/`Total` supplies the
-  price. If neither exists, the bundled BTC/EUR close is used and the import
-  emits a warning naming the row and price. Without a price source the parser
-  raises instead of inventing one.
+  repeats a fill (same trade id, or same date, side and BTC amount) is dropped
+  as a duplicate.
+- Other ledger rows are paired with their opposite fiat leg by shared
+  trade/order id, then the same timestamp, then the only opposite fiat row on
+  the same day. A pre-2014 Coinbase account can carry a USD leg; it is converted
+  with the bundled ECB USD/EUR rate (latest publication on or before the trade
+  date) and the conversion is named in the row details. Without a fiat leg, a
+  stated `Subtotal`/`Total` (including Coinbase's `Total (inclusive of fees)`
+  column) supplies the price. If neither exists, the bundled BTC/EUR close is
+  used and the import warns with the row, price and how many opposite fiat rows
+  were considered. Without a price source the parser raises instead of
+  inventing one.
 - `transfer`, `deposit`, `send` and `withdrawal` rows become DEPOSIT or
   WITHDRAWAL by sign. A transaction id/address is kept for the exchange review
   and provenance link; rows without one stay visible as review warnings.
