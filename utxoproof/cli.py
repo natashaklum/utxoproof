@@ -752,6 +752,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     impi.add_argument("--config", default=None, help="utxoproof.toml path")
     impi.add_argument(
+        "--price-overrides",
+        nargs="+",
+        default=[],
+        help="CSV(s) with user-supplied EUR prices for unpriced Coinbase rows",
+    )
+    impi.add_argument(
         "--out",
         default=None,
         help="Output manual-CSV path (default: stdout)",
@@ -1836,7 +1842,10 @@ def _run_import(args: argparse.Namespace) -> int:
     from utxoproof.bisq_csv import parse_bisq_csv
     from utxoproof.coinbase_csv import parse_coinbase_file
     from utxoproof.exchange import to_manual_csv_rows
+    from utxoproof.price_overrides import load_price_overrides
 
+    if args.price_overrides and args.type != "coinbase":
+        raise ValueError("--price-overrides only applies to --type coinbase")
     if args.type in ("kraken", "coinbase", "binance", "bisq"):
         if args.type == "coinbase":
             if args.trades:
@@ -1845,6 +1854,7 @@ def _run_import(args: argparse.Namespace) -> int:
                 args.file,
                 btc_eur=load_price_history(None),
                 fiat_eur=load_fiat_rates(),
+                overrides=load_price_overrides(args.price_overrides),
             )
             for warning in import_warnings:
                 print(f"WARNING: {warning}", file=sys.stderr)

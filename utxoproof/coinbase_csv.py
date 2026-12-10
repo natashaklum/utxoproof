@@ -31,12 +31,13 @@ import csv
 import datetime
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from utxoproof.exchange import ExchangeTx
+from utxoproof.price_overrides import PriceOverride, override_for
 
 EXCHANGE = "coinbase"
 PriceAt = Callable[[datetime.date], Decimal]
@@ -720,6 +721,18 @@ def _fiat_leg_candidates(row: _LedgerRow, ledger_rows: list[_LedgerRow]) -> list
     return candidates
 
 
+def _same_day_fiat_rows(row: _LedgerRow, ledger_rows: list[_LedgerRow]) -> list[_LedgerRow]:
+    """Fiat rows on the trade date, including ones that cannot be paired."""
+    return [
+        other
+        for other in ledger_rows
+        if other is not row
+        and other.asset in FIAT_ASSETS
+        and other.amount != 0
+        and other.date == row.date
+    ]
+
+
 def _paired_fiat_leg(
     row: _LedgerRow,
     ledger_rows: list[_LedgerRow],
@@ -776,6 +789,7 @@ def _ledger_to_tx(
     fills: list[ExchangeTx],
     price_at: PriceAt | None,
     fiat_eur: FiatRateAt | None,
+    overrides: Mapping[str, PriceOverride] | None,
     path: Path,
     warnings: list[str],
 ) -> ExchangeTx | None:
@@ -803,7 +817,19 @@ def _ledger_to_tx(
         converted: _FiatLeg | None = None
         row_total = Decimal("0")
         pricing = "stated price"
-        if price == 0:
+        override = override_for(overrides, where)
+        if override is not None:
+            if override.eur_amount is not None:
+                row_total = override.eur_amount
+                price = row_total / btc
+            else:
+                if override.eur_per_btc is None:
+                    raise ValueError(f"{where}: price override has no eur_per_btc")
+                price = override.eur_per_btc
+            market_currency = "EUR"
+            fee_currency = row.fee_currency or "EUR"
+            pricing = "user-supplied price override"
+        elif price == 0:
             paired = _paired_fiat_leg(row, ledger_rows, fiat_eur, where)
             if paired is not None:
                 price = paired.price
@@ -828,10 +854,19 @@ def _ledger_to_tx(
                 if fiat_candidates:
                     note = f"{len(fiat_candidates)} opposite fiat ledger row(s) but no unique match"
                 else:
-                    note = "no opposite fiat ledger row"
+                    nearby = _same_day_fiat_rows(row, ledger_rows)
+                    if nearby:
+                        note = (
+                            f"{len(nearby)} fiat ledger row(s) on the same day "
+                            "but none is an eligible counter-leg"
+                        )
+                    else:
+                        note = "no opposite fiat ledger row"
                 warnings.append(
                     f"{where}: no stated price for {kind} {btc} BTC; "
-                    f"valued at {price} EUR/BTC from bundled history ({note})"
+                    f"valued at {price} EUR/BTC from bundled history ({note}). "
+                    f"Add a price_overrides.csv row for '{where}' with the actual "
+                    "gross EUR amount to replace it"
                 )
             else:
                 raise ValueError(
@@ -840,6 +875,8 @@ def _ledger_to_tx(
                 )
         if paired is not None:
             quote_amount = paired.eur_amount
+        elif override is not None:
+            quote_amount = row_total if row_total > 0 else btc * price
         else:
             if row_total > 0:
                 quote_amount = row_total
@@ -917,6 +954,7 @@ def parse_coinbase_json(
     path: str | Path,
     btc_eur: PriceAt | None = None,
     fiat_eur: FiatRateAt | None = None,
+    overrides: Mapping[str, PriceOverride] | None = None,
 ) -> tuple[list[ExchangeTx], list[str]]:
     """Parse an old Coinbase ``Financial Data`` JSON export.
 
@@ -924,7 +962,9 @@ def parse_coinbase_json(
     export has no explicit fill price. EUR legs are used directly; pre-2014
     USD legs are converted with the supplied ``fiat_eur`` lookup. A separate
     fill/trade section always wins over an equivalent ledger row. Unknown BTC
-    movements produce warnings rather than invented trades.
+    movements produce warnings rather than invented trades. ``overrides`` maps
+    an exact source-row reference to a user-supplied EUR price and takes
+    precedence over every inferred price.
     """
     path = Path(path)
     try:
@@ -952,7 +992,16 @@ def parse_coinbase_json(
     txs: list[ExchangeTx] = list(fills)
     seen_transfers: set[tuple[datetime.date, str, Decimal, str]] = set()
     for ledger_row in ledger_rows:
-        tx = _ledger_to_tx(ledger_row, ledger_rows, fills, btc_eur, fiat_eur, path, warnings)
+        tx = _ledger_to_tx(
+            ledger_row,
+            ledger_rows,
+            fills,
+            btc_eur,
+            fiat_eur,
+            overrides,
+            path,
+            warnings,
+        )
         if tx is None:
             continue
         if tx.kind in ("DEPOSIT", "WITHDRAWAL"):
@@ -969,6 +1018,7 @@ def parse_coinbase_file(
     path: str | Path,
     btc_eur: PriceAt | None = None,
     fiat_eur: FiatRateAt | None = None,
+    overrides: Mapping[str, PriceOverride] | None = None,
 ) -> tuple[list[ExchangeTx], list[str]]:
     """Auto-detect the retail CSV or the old Financial Data JSON export."""
     path = Path(path)
@@ -978,5 +1028,5 @@ def parse_coinbase_file(
     except UnicodeDecodeError:
         prefix = ""
     if path.suffix.lower() == ".json" or prefix.startswith(("{", "[")):
-        return parse_coinbase_json(path, btc_eur=btc_eur, fiat_eur=fiat_eur)
+        return parse_coinbase_json(path, btc_eur=btc_eur, fiat_eur=fiat_eur, overrides=overrides)
     return parse_coinbase_csv(path), []

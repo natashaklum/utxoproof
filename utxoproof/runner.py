@@ -202,12 +202,17 @@ def discover(input_dir: str | Path, online: bool = False) -> dict[str, Any]:
                 elif account.exchange == "coinbase":
                     from utxoproof.cli import load_fiat_rates, load_price_history
                     from utxoproof.coinbase_csv import parse_coinbase_file
+                    from utxoproof.price_overrides import load_price_overrides
 
                     price_at = load_price_history(None)
                     fiat_eur = load_fiat_rates()
+                    overrides = load_price_overrides(account.price_overrides)
                     for export in account.transactions:
                         txs, export_warnings = parse_coinbase_file(
-                            export, btc_eur=price_at, fiat_eur=fiat_eur
+                            export,
+                            btc_eur=price_at,
+                            fiat_eur=fiat_eur,
+                            overrides=overrides,
                         )
                         checks["exchange_txs"] += len(txs)
                         warnings.extend(export_warnings)
@@ -583,11 +588,16 @@ def _write_manual(registry: Registry, out_dir: Path, price_at: Any) -> ExchangeI
                 result.receipts.append(receipt)
         elif account.exchange == "coinbase":
             from utxoproof.cli import load_fiat_rates
+            from utxoproof.price_overrides import load_price_overrides
 
             fiat_eur = load_fiat_rates()
+            overrides = load_price_overrides(account.price_overrides)
             for export in account.transactions:
                 account_txs, export_warnings = parse_coinbase_file(
-                    export, btc_eur=price_at, fiat_eur=fiat_eur
+                    export,
+                    btc_eur=price_at,
+                    fiat_eur=fiat_eur,
+                    overrides=overrides,
                 )
                 for tx in account_txs:
                     tx.account_id = account.id

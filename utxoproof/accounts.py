@@ -80,6 +80,7 @@ class Account:
     transactions: tuple[Path, ...] = ()
     receipts: tuple[Path, ...] = ()
     events: tuple[Path, ...] = ()
+    price_overrides: tuple[Path, ...] = ()
     crypto_direction: str = "base"
     wallet_accounts: tuple[str, ...] = ()
 
@@ -469,6 +470,10 @@ def load_account(account_dir: str | Path, warnings: list[str] | None = None) -> 
                 raise AccountError(
                     f"{manifest}: Coinbase exchange needs a transactions CSV or JSON export"
                 )
+            account.price_overrides = _multi_paths(data, directory, "price_overrides")
+            default_overrides = directory / "price_overrides.csv"
+            if not account.price_overrides and default_overrides.is_file():
+                account.price_overrides = (default_overrides,)
         else:  # manual
             account.events = _multi_paths(data, directory, "events")
             if not account.events:

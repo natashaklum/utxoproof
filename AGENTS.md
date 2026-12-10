@@ -213,7 +213,10 @@ DaLI is intentionally absent until its sprints (needs a C toolchain).
   converts USD fills the same way, turns Coinbase Pro `match` legs into
   BUY/SELL with the paired EUR amount (deduped against fills), and warns
   before falling back to bundled history; v8 uses the
-  `transactions = "..."` manifest key.
+  `transactions = "..."` manifest key. A `price_overrides.csv` (or
+  `price_overrides = "..."`) supplies user-evidenced EUR prices keyed by the
+  warning's `file:section:row:N`; overrides win and suppress only that row's
+  fallback warning.
   `bisq_csv` reads real
   `tradeHistory.csv`/`transactions.csv` headers, keeps completed trades only,
   values `EURBTC` at the stated price and `XMRBTC`/`ETHBTC` at the bundled

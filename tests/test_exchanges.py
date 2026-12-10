@@ -13,6 +13,7 @@ from utxoproof.coinbase_csv import (
     parse_coinbase_json,
 )
 from utxoproof.exchange import to_manual_csv_rows
+from utxoproof.price_overrides import PriceOverride
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -383,7 +384,8 @@ def test_coinbase_json_does_not_pair_across_profiles(tmp_path: Path) -> None:
     txs, warnings = parse_coinbase_json(export, btc_eur=lambda _day: Decimal("28000.00"))
     assert len(txs) == 1
     assert txs[0].eur_per_btc == Decimal("28000.00")
-    assert "no opposite fiat ledger row" in warnings[0]
+    assert "1 fiat ledger row(s) on the same day" in warnings[0]
+    assert "none is an eligible counter-leg" in warnings[0]
 
 
 def test_coinbase_json_reads_total_inclusive_of_fees(tmp_path: Path) -> None:
@@ -419,6 +421,69 @@ def test_coinbase_trade_id_dedupes_ledger_against_fill(tmp_path: Path) -> None:
     assert warnings == []
     assert len(txs) == 1
     assert (txs[0].refid, txs[0].eur_per_btc) == ("coinbase-T1", Decimal("20000.00"))
+
+
+def test_coinbase_json_uses_price_override_for_unpaired_sell(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "-0.1", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Sell"}]}}',
+        encoding="utf-8",
+    )
+    source = "financial-data.json:Coinbase transaction history:row:1"
+    overrides = {source: PriceOverride(source, eur_amount=Decimal("10.00"))}
+    txs, warnings = parse_coinbase_json(export, overrides=overrides)
+    assert warnings == []
+    assert len(txs) == 1
+    assert (txs[0].eur_per_btc, txs[0].quote_amount) == (
+        Decimal("100.00"),
+        Decimal("10.00"),
+    )
+    assert "user-supplied price override" in txs[0].details
+    assert txs[0].source_evidence == source
+
+
+def test_coinbase_json_override_suppresses_only_its_row(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "-0.1", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Sell"}, '
+        '{"Account_currency": "BTC", "Amount": "-0.2", '
+        '"Time": "2013-07-23 10:00:00 UTC", "Type": "Sell"}]}}',
+        encoding="utf-8",
+    )
+    source = "financial-data.json:Coinbase transaction history:row:1"
+    overrides = {source: PriceOverride(source, eur_amount=Decimal("10.00"))}
+    txs, warnings = parse_coinbase_json(
+        export,
+        btc_eur=lambda _day: Decimal("80.00"),
+        overrides=overrides,
+    )
+    assert len(txs) == 2
+    assert len(warnings) == 1
+    assert "row:2" in warnings[0]
+    assert "no opposite fiat ledger row" in warnings[0]
+
+
+def test_coinbase_json_price_override_wins_over_stated_price(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.1", '
+        '"Time": "2023-01-01 10:00:00 UTC", "Type": "Buy", '
+        '"Price": "20000.00", "Spot Price Currency": "EUR"}]}}',
+        encoding="utf-8",
+    )
+    source = "financial-data.json:Coinbase transaction history:row:1"
+    overrides = {source: PriceOverride(source, eur_per_btc=Decimal("25000.00"))}
+    txs, warnings = parse_coinbase_json(export, overrides=overrides)
+    assert warnings == []
+    assert (txs[0].eur_per_btc, txs[0].quote_amount) == (
+        Decimal("25000.00"),
+        Decimal("2500.00"),
+    )
 
 
 def test_coinbase_json_converts_unpaired_usd_row_total(tmp_path: Path) -> None:

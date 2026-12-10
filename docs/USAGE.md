@@ -215,6 +215,7 @@ kind = "exchange"
 label = "Coinbase"
 exchange = "coinbase"
 transactions = "financial-data.json"   # or a retail transaction-history CSV
+# price_overrides = "price_overrides.csv"  # optional user-supplied EUR prices
 
 # accounts/bisq/account.toml
 kind = "exchange"
@@ -700,9 +701,24 @@ structurally and ignores bank-account and balance blocks.
   date) and the conversion is named in the row details. Without a fiat leg, a
   stated `Subtotal`/`Total` (including Coinbase's `Total (inclusive of fees)`
   column) supplies the price. If neither exists, the bundled BTC/EUR close is
-  used and the import warns with the row, price and how many opposite fiat rows
-  were considered. Without a price source the parser raises instead of
-  inventing one.
+  used and the import warns with the row, the bundled price, whether a same-day
+  fiat row existed but could not be paired, and the exact override key to use.
+  Without a price source the parser raises instead of inventing one.
+- If the export genuinely has no fiat leg (an old broker sale paid straight to
+  a bank account, for example), supply the actual gross EUR amount or unit
+  price in `price_overrides.csv` beside `account.toml` (or name it with
+  `price_overrides = "..."`). Key it by the exact
+  `file.json:section:row:N` reference from the warning:
+
+  ```csv
+  source,eur_amount
+  financial-data.json:Coinbase transaction history:row:7,8.37
+  ```
+
+  Use `eur_per_btc` instead when only the unit price is known. Overrides win
+  over every inferred price, are included in the evidence ZIP, and suppress
+  that row's warning. Nothing is guessed: a source row without an override
+  keeps the loud fallback.
 - `transfer`, `deposit`, `send` and `withdrawal` rows become DEPOSIT or
   WITHDRAWAL by sign. A transaction id/address is kept for the exchange review
   and provenance link; rows without one stay visible as review warnings.

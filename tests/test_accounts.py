@@ -124,6 +124,23 @@ def test_coinbase_exchange_requires_an_export(tmp_path: Path) -> None:
     assert any("Coinbase exchange needs" in error for error in registry.errors)
 
 
+def test_coinbase_exchange_autodetects_price_overrides(tmp_path: Path) -> None:
+    root = _input_tree(tmp_path)
+    folder = root / "accounts" / "coinbase"
+    folder.mkdir(parents=True)
+    (folder / "account.toml").write_text(
+        'kind = "exchange"\nlabel = "Coinbase"\nexchange = "coinbase"\n'
+        'transactions = "export.json"\n',
+        encoding="utf-8",
+    )
+    (folder / "export.json").write_text('{"Financial Data": {}}', encoding="utf-8")
+    (folder / "price_overrides.csv").write_text("source,eur_amount\nrow:1,10\n", encoding="utf-8")
+    registry = load_registry(root)
+    assert registry.ok
+    account = registry.get("coinbase")
+    assert [path.name for path in account.price_overrides] == ["price_overrides.csv"]
+
+
 def test_exchange_wallet_accounts_must_be_wallets(tmp_path: Path) -> None:
     root = _input_tree(tmp_path)
     _wallet(root)

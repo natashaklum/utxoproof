@@ -214,3 +214,45 @@ def test_offline_run_can_skip_the_evidence_zip(tmp_path: Path) -> None:
     assert code == 0
     assert (data / "reports" / "2023" / "report.html").is_file()
     assert not list((data / "reports" / "2023").glob("*.zip"))
+
+
+def test_coinbase_price_override_reaches_manual_csv(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    folder = root / "accounts" / "coinbase"
+    folder.mkdir(parents=True)
+    (root / "utxoproof.toml").write_text(
+        '[owner]\nname = "Override owner"\n\n'
+        '[chain]\nbackend = "electrum"\nnetwork = "mainnet"\n'
+        'electrum_url = "ssl://127.0.0.1:50002"\n\n'
+        '[reporting]\ntax_year = "2013"\n',
+        encoding="utf-8",
+    )
+    (folder / "account.toml").write_text(
+        'kind = "exchange"\nlabel = "Coinbase"\nexchange = "coinbase"\n'
+        'transactions = "financial-data.json"\n',
+        encoding="utf-8",
+    )
+    (folder / "financial-data.json").write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "-0.1", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Sell"}]}}',
+        encoding="utf-8",
+    )
+    (folder / "price_overrides.csv").write_text(
+        "source,eur_amount\nfinancial-data.json:Coinbase transaction history:row:1,10.00\n",
+        encoding="utf-8",
+    )
+    data = tmp_path / "data"
+    code = run(
+        RunOptions(
+            input_dir=root,
+            data_dir=data,
+            offline=True,
+            year=2013,
+            only=("exchanges",),
+            no_zip=True,
+        )
+    )
+    assert code == 0
+    manual = (data / "imports" / "manual.csv").read_text(encoding="utf-8")
+    assert "SELL,coinbase-coinbase-transaction-history-1,0.1,100.0" in manual
