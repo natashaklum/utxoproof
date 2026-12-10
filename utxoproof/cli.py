@@ -85,6 +85,9 @@ def _empty_inventory_error(row: dict[str, str]) -> ValueError:
 PriceAt = Callable[[datetime.date], Decimal]
 """Receipt-date price lookup (oracle, vendored history, or test constant)."""
 
+FiatRateAt = Callable[[str, datetime.date], Decimal]
+"""EUR-per-unit fiat lookup (legacy exchange counter-legs)."""
+
 
 def _deposit_unit_price(row_date: str, row_price: Decimal, price_at: PriceAt | None) -> Decimal:
     """Cost basis unit price for a DEPOSIT row.
@@ -378,6 +381,63 @@ def load_price_history(path: str | Path | None) -> PriceAt | None:
         return Decimal(row[0])
 
     return price_at
+
+
+def load_fiat_history(currency: str = "USD", path: str | Path | None = None) -> PriceAt:
+    """EUR-per-unit rate from a (date, currency-per-EUR) history CSV.
+
+    ECB rates publish on business days, so the latest rate on or before the
+    requested day is used. This is the standard conversion for a foreign-fiat
+    exchange leg; a missing history raises instead of treating it as EUR.
+    """
+    from utxoproof.db import open_memory_db
+    from utxoproof.price_oracle import EURPriceOracle, bundled_usd_eur_path
+
+    currency = currency.upper()
+    if currency == "EUR":
+        return lambda _day: Decimal("1")
+    source = Path(path).expanduser() if path else bundled_usd_eur_path()
+    if not source.is_file():
+        raise ValueError(f"{currency}/EUR history not found: {source}")
+    db = open_memory_db()
+    EURPriceOracle(db).load_csv(source, f"{currency}/EUR", "fiat-history", invert=True)
+
+    def rate_at(day: datetime.date) -> Decimal:
+        row = db.execute(
+            "SELECT date, close_eur FROM price_cache "
+            "WHERE pair = ? AND date <= ? ORDER BY date DESC LIMIT 1",
+            (f"{currency}/EUR", day.isoformat()),
+        ).fetchone()
+        if row is None:
+            raise ValueError(
+                f"no {currency}/EUR rate on or before {day.isoformat()} in {source.name}; "
+                "extend the history file instead of guessing a rate"
+            )
+        return Decimal(row[1])
+
+    return rate_at
+
+
+def load_fiat_rates(path: str | Path | None = None) -> FiatRateAt:
+    """EUR conversion for legacy Coinbase USD counter-legs.
+
+    The ECB history is loaded on first use so EUR-only exports (and CSV
+    imports) never touch the USD file.
+    """
+    usd_at: PriceAt | None = None
+
+    def rate_at(currency: str, day: datetime.date) -> Decimal:
+        nonlocal usd_at
+        currency = currency.upper()
+        if currency == "EUR":
+            return Decimal("1")
+        if currency == "USD":
+            if usd_at is None:
+                usd_at = load_fiat_history("USD", path)
+            return usd_at(day)
+        raise ValueError(f"unsupported fiat currency for EUR conversion: {currency}")
+
+    return rate_at
 
 
 def _seed_bundled(
@@ -1781,7 +1841,11 @@ def _run_import(args: argparse.Namespace) -> int:
         if args.type == "coinbase":
             if args.trades:
                 raise ValueError("--trades only applies to --type kraken")
-            txs, import_warnings = parse_coinbase_file(args.file, btc_eur=load_price_history(None))
+            txs, import_warnings = parse_coinbase_file(
+                args.file,
+                btc_eur=load_price_history(None),
+                fiat_eur=load_fiat_rates(),
+            )
             for warning in import_warnings:
                 print(f"WARNING: {warning}", file=sys.stderr)
         elif args.type in ("binance", "bisq"):

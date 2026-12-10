@@ -200,12 +200,15 @@ def discover(input_dir: str | Path, online: bool = False) -> dict[str, Any]:
                         except ValueError as exc:
                             warnings.append(str(exc))
                 elif account.exchange == "coinbase":
-                    from utxoproof.cli import load_price_history
+                    from utxoproof.cli import load_fiat_rates, load_price_history
                     from utxoproof.coinbase_csv import parse_coinbase_file
 
                     price_at = load_price_history(None)
+                    fiat_eur = load_fiat_rates()
                     for export in account.transactions:
-                        txs, export_warnings = parse_coinbase_file(export, btc_eur=price_at)
+                        txs, export_warnings = parse_coinbase_file(
+                            export, btc_eur=price_at, fiat_eur=fiat_eur
+                        )
                         checks["exchange_txs"] += len(txs)
                         warnings.extend(export_warnings)
                 else:
@@ -579,8 +582,13 @@ def _write_manual(registry: Registry, out_dir: Path, price_at: Any) -> ExchangeI
                 receipt.sha256 = sha256_file(receipt_file)
                 result.receipts.append(receipt)
         elif account.exchange == "coinbase":
+            from utxoproof.cli import load_fiat_rates
+
+            fiat_eur = load_fiat_rates()
             for export in account.transactions:
-                account_txs, export_warnings = parse_coinbase_file(export, btc_eur=price_at)
+                account_txs, export_warnings = parse_coinbase_file(
+                    export, btc_eur=price_at, fiat_eur=fiat_eur
+                )
                 for tx in account_txs:
                     tx.account_id = account.id
                 result.transactions.extend(account_txs)

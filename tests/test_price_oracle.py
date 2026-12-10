@@ -104,6 +104,14 @@ def test_csv_seed_serves_offline_and_never_clobbers(tmp_path) -> None:
     )
 
 
+def test_bundled_usd_history_carries_prior_business_day() -> None:
+    from utxoproof.cli import load_fiat_history
+
+    rate_at = load_fiat_history("USD")
+    saturday = datetime.date(2023, 1, 14)
+    assert rate_at(saturday) == Decimal("1") / Decimal("1.0814")
+
+
 def _bundled_last_date() -> datetime.date:
     from utxoproof.price_oracle import bundled_history_path
 

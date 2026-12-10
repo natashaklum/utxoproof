@@ -207,9 +207,11 @@ DaLI is intentionally absent until its sprints (needs a C toolchain).
   `binance_csv` / `bisq_csv` yield `exchange.ExchangeTx`; the legacy
   `import` path still accepts all four. `coinbase_csv` auto-detects the retail
   CSV or an old `Financial Data` JSON export (`parse_coinbase_file`), pairs
-  unpriced BTC ledger rows with their fiat leg, turns Coinbase Pro `match`
-  legs into BUY/SELL with the paired EUR amount (deduped against fills), and
-  warns before falling back to bundled history; v8 uses the
+  unpriced BTC ledger rows with their fiat leg or stated row total (EUR
+  directly, legacy USD via the bundled ECB USD/EUR history, fees included),
+  converts USD fills the same way, turns Coinbase Pro `match` legs into
+  BUY/SELL with the paired EUR amount (deduped against fills), and warns
+  before falling back to bundled history; v8 uses the
   `transactions = "..."` manifest key.
   `bisq_csv` reads real
   `tradeHistory.csv`/`transactions.csv` headers, keeps completed trades only,

@@ -201,6 +201,158 @@ def test_coinbase_match_conversion_is_not_a_trade(tmp_path: Path) -> None:
     ]
 
 
+def test_coinbase_usd_fiat_leg_is_converted_to_eur(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "-0.12345000000000", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Sell", '
+        '"Fees": "0.50", "Fee currency": "USD"}, '
+        '{"Account_currency": "USD", "Amount": "11.11050000000000", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Buy"}]}}',
+        encoding="utf-8",
+    )
+
+    def fiat_eur(currency: str, _day: object) -> Decimal:
+        assert currency == "USD"
+        return Decimal("0.75")
+
+    txs, warnings = parse_coinbase_json(export, fiat_eur=fiat_eur)
+    assert warnings == []
+    assert len(txs) == 1
+    tx = txs[0]
+    assert (tx.kind, tx.btc, tx.eur_per_btc) == (
+        "SELL",
+        Decimal("0.12345000000000"),
+        Decimal("67.50"),
+    )
+    assert tx.quote_currency == "EUR"
+    assert tx.quote_amount == Decimal("8.332875")
+    assert tx.fiat_amount == Decimal("8.332875")
+    assert tx.fee_eur == Decimal("0.375")
+    assert tx.market == "BTC/USD"
+    assert "USD 11.11050000000000 converted at 0.75 EUR/USD" in tx.details
+
+
+def test_coinbase_usd_fill_is_converted_with_its_fee(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase Pro fill history": ['
+        '{"Created at": "2023-01-10T12:00:00Z", "Trade ID": "F-USD", '
+        '"Product": "BTC-USD", "Side": "buy", "Size": "0.01", '
+        '"Size unit": "BTC", "Price": "20000.00", "Total": "200.00", '
+        '"Fee": "1.25", "Fee currency": "USD"}]}}',
+        encoding="utf-8",
+    )
+
+    def fiat_eur(currency: str, _day: object) -> Decimal:
+        assert currency == "USD"
+        return Decimal("0.8")
+
+    txs, warnings = parse_coinbase_json(export, fiat_eur=fiat_eur)
+    assert warnings == []
+    assert len(txs) == 1
+    tx = txs[0]
+    assert (tx.kind, tx.btc, tx.eur_per_btc, tx.fee_eur) == (
+        "BUY",
+        Decimal("0.01"),
+        Decimal("16000.00"),
+        Decimal("1.0000"),
+    )
+    assert tx.market == "BTC/USD"
+    assert tx.quote_currency == "EUR"
+    assert tx.quote_amount == Decimal("160.00")
+    assert tx.fiat_amount == Decimal("160.00")
+    assert "USD 200.00 converted at 0.8 EUR/USD" in tx.details
+
+
+def test_coinbase_usd_fill_dedupes_stated_usd_ledger_row(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {'
+        '"Coinbase Pro fill history": ['
+        '{"Created at": "2023-01-10T12:00:00Z", "Trade ID": "F1", '
+        '"Product": "BTC-USD", "Side": "buy", "Size": "0.01", '
+        '"Price": "20000.00", "Total": "200.00"}], '
+        '"Coinbase Pro transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.01", '
+        '"Time": "2023-01-10 12:00:00 UTC", "Type": "match", '
+        '"Price": "20000.00", "Spot Price Currency": "USD"}, '
+        '{"Account_currency": "USD", "Amount": "-200.00", '
+        '"Time": "2023-01-10 12:00:00 UTC", "Type": "match"}]}}',
+        encoding="utf-8",
+    )
+
+    txs, warnings = parse_coinbase_json(export, fiat_eur=lambda _currency, _day: Decimal("0.8"))
+    assert warnings == []
+    assert len(txs) == 1
+    assert (txs[0].kind, txs[0].eur_per_btc, txs[0].refid) == (
+        "BUY",
+        Decimal("16000.00"),
+        "coinbase-F1",
+    )
+
+
+def test_coinbase_json_btc_fee_uses_paired_price(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.1", '
+        '"Time": "2022-02-01 10:00:00 UTC", "Type": "Buy", '
+        '"Fees": "0.001", "Fee currency": "BTC"}, '
+        '{"Account_currency": "EUR", "Amount": "-3000.00", '
+        '"Time": "2022-02-01 10:00:00 UTC", "Type": "Buy"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export)
+    assert warnings == []
+    assert len(txs) == 1
+    assert (txs[0].eur_per_btc, txs[0].fee_eur) == (
+        Decimal("30000.00"),
+        Decimal("30.000"),
+    )
+
+
+def test_coinbase_json_uses_stated_row_total_when_unpaired(tmp_path: Path) -> None:
+    # Regression for the warning that valued this SELL from bundled history
+    # instead of the row's own total (8.3787112284033435 / 0.12345).
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "-0.12345000000000", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Sell", '
+        '"Total": "8.3787112284033435", "Spot Price Currency": "EUR"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export)
+    assert warnings == []
+    assert len(txs) == 1
+    assert txs[0].eur_per_btc == Decimal("67.87129387123")
+    assert txs[0].quote_amount == Decimal("8.3787112284033435")
+    assert "stated row total" in txs[0].details
+
+
+def test_coinbase_json_converts_unpaired_usd_row_total(tmp_path: Path) -> None:
+    export = tmp_path / "financial-data.json"
+    export.write_text(
+        '{"Financial Data": {"Coinbase transaction history": ['
+        '{"Account_currency": "BTC", "Amount": "0.1", '
+        '"Time": "2013-07-22 10:00:00 UTC", "Type": "Sell", '
+        '"Total": "10.00", "Spot Price Currency": "USD"}]}}',
+        encoding="utf-8",
+    )
+    txs, warnings = parse_coinbase_json(export, fiat_eur=lambda _currency, _day: Decimal("0.8"))
+    assert warnings == []
+    assert len(txs) == 1
+    assert (txs[0].eur_per_btc, txs[0].quote_amount, txs[0].fee_eur) == (
+        Decimal("80.0"),
+        Decimal("8.000"),
+        Decimal("0"),
+    )
+    assert txs[0].market == "BTC/USD"
+    assert "USD row total converted" in txs[0].details
+
+
 def test_coinbase_match_dedupes_against_fill_history(tmp_path: Path) -> None:
     export = tmp_path / "financial-data.json"
     export.write_text(
@@ -277,15 +429,15 @@ def test_coinbase_json_unpriced_trade_uses_price_history(tmp_path: Path) -> None
         parse_coinbase_json(export)
 
 
-def test_coinbase_json_rejects_non_eur_market(tmp_path: Path) -> None:
+def test_coinbase_json_rejects_unsupported_market(tmp_path: Path) -> None:
     export = tmp_path / "financial-data.json"
     export.write_text(
         '{"Financial Data": {"Coinbase Pro fill history": ['
-        '{"Created at": "2023-01-01T10:00:00Z", "Product": "BTC-USD", '
+        '{"Created at": "2023-01-01T10:00:00Z", "Product": "BTC-GBP", '
         '"Side": "buy", "Size": "0.01", "Price": "20000.00"}]}}',
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="only EUR markets"):
+    with pytest.raises(ValueError, match="only EUR/USD markets"):
         parse_coinbase_json(export)
 
 

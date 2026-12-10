@@ -12,7 +12,9 @@ Only BTC legs enter the pool; fiat ledger rows are used to derive a price for a
 paired BTC buy/sell when the export has no separate fill history. Coinbase Pro
 labels both legs of a trade ``match``; the signed BTC leg becomes BUY/SELL and
 the opposite EUR leg on the same timestamp supplies the exact fiat amount.
-Unknown BTC movements stay visible as warnings instead of being guessed.
+Pre-2014 exports carry USD legs and fills, converted to EUR through the
+bundled ECB history. Unknown BTC movements stay visible as warnings instead of
+being guessed.
 
 CSV shape (UNVERIFIED against a live export; designed for easy correction)::
 
@@ -38,6 +40,8 @@ from utxoproof.exchange import ExchangeTx
 
 EXCHANGE = "coinbase"
 PriceAt = Callable[[datetime.date], Decimal]
+FiatRateAt = Callable[[str, datetime.date], Decimal]
+FIAT_ASSETS = frozenset({"EUR", "USD"})
 
 _ALIASES = {
     "time": ["Timestamp", "timestamp", "Time", "Date"],
@@ -73,13 +77,25 @@ class _LedgerRow:
     price: Decimal
     quote_amount: Decimal
     quote_currency: str
-    fee: Decimal
+    fee_amount: Decimal
+    fee_currency: str
     refid: str
     txid: str
     address: str
     profile: str
     status: str
     details: str
+
+
+@dataclass
+class _FiatLeg:
+    """The opposite fiat leg of a trade, normalised to EUR."""
+
+    currency: str
+    amount: Decimal
+    eur_amount: Decimal
+    eur_per_unit: Decimal
+    price: Decimal
 
 
 def _pick(row: dict[str, str], names: list[str]) -> str:
@@ -314,19 +330,57 @@ def _json_kind(value: object | None) -> str:
     return ""
 
 
-def _json_fee(row: JsonDict, price: Decimal, where: str) -> Decimal:
+def _json_fee_parts(row: JsonDict, where: str) -> tuple[Decimal, str]:
+    """Fee amount and its currency; an empty currency means the trade quote."""
     raw = _json_pick(row, "Fees", "Fee", "Fees and/or Spread", "Fee amount", "Fee Amount")
     fee_currency = _text(
         _json_pick(row, "Fee currency", "Fee Currency", "Fee unit", "Fee Unit")
     ).upper()
+    if fee_currency == "XBT":
+        fee_currency = "BTC"
     if not fee_currency:
         text = _text(raw).upper()
         if "BTC" in text or "XBT" in text:
             fee_currency = "BTC"
-    amount = abs(_json_decimal(raw, "fee", where))
-    if fee_currency in ("BTC", "XBT"):
-        return amount * price
-    return amount
+    return abs(_json_decimal(raw, "fee", where)), fee_currency
+
+
+def _fiat_rate(
+    currency: str,
+    day: datetime.date,
+    fiat_eur: FiatRateAt | None,
+    where: str,
+) -> Decimal:
+    """EUR-per-unit rate for a supported fiat currency."""
+    currency = currency.upper()
+    if currency == "EUR":
+        return Decimal("1")
+    if currency not in FIAT_ASSETS:
+        raise ValueError(f"{where}: unsupported fiat currency {currency}")
+    if fiat_eur is None:
+        raise ValueError(f"{where}: {currency} amount needs the bundled {currency}/EUR history")
+    rate = fiat_eur(currency, day)
+    if rate <= 0:
+        raise ValueError(f"{where}: invalid {currency}/EUR rate {rate}")
+    return rate
+
+
+def _fee_eur(
+    amount: Decimal,
+    currency: str,
+    eur_price: Decimal,
+    day: datetime.date,
+    fiat_eur: FiatRateAt | None,
+    where: str,
+) -> Decimal:
+    """Value a fee in EUR; BTC fees use the trade's EUR unit price."""
+    if amount == 0:
+        return Decimal("0")
+    currency = currency.upper()
+    if currency in ("BTC", "XBT"):
+        return amount * eur_price
+    rate = _fiat_rate(currency or "EUR", day, fiat_eur, where)
+    return amount * rate
 
 
 def _json_refid(row: JsonDict, section: str, index: int) -> str:
@@ -406,7 +460,13 @@ def _iter_json_rows(value: object) -> Iterator[tuple[str, int, JsonDict]]:
                 yield "transactions", index, row
 
 
-def _parse_fill_row(row: JsonDict, section: str, index: int, path: Path) -> ExchangeTx | None:
+def _parse_fill_row(
+    row: JsonDict,
+    section: str,
+    index: int,
+    path: Path,
+    fiat_eur: FiatRateAt | None,
+) -> ExchangeTx | None:
     where = _json_where(path, section, index)
     asset = _json_asset(row)
     if asset != "BTC":
@@ -424,8 +484,12 @@ def _parse_fill_row(row: JsonDict, section: str, index: int, path: Path) -> Exch
     if btc == 0:
         return None
     quote = _json_quote(row, asset)
-    if quote != "EUR":
-        raise ValueError(f"{where}: only EUR markets are supported (got {quote})")
+    if quote not in FIAT_ASSETS:
+        raise ValueError(f"{where}: only EUR/USD markets are supported (got {quote})")
+    date = _json_time(
+        _json_pick(row, "Created at", "Created At", "Time", "Timestamp", "Date"), where
+    )[0]
+    rate = _fiat_rate(quote, date, fiat_eur, where)
     quote_amount = abs(_json_decimal(_json_pick(row, "Total", "Cost", "Subtotal"), "total", where))
     price = abs(_json_decimal(_json_pick(row, "Price", "Unit Price", "Spot Price"), "price", where))
     if price == 0 and quote_amount > 0:
@@ -434,16 +498,25 @@ def _parse_fill_row(row: JsonDict, section: str, index: int, path: Path) -> Exch
         raise ValueError(f"{where}: {kind} {btc} BTC has no price")
     if quote_amount == 0:
         quote_amount = btc * price
-    fee = _json_fee(row, price, where)
+    fee_amount, fee_currency = _json_fee_parts(row, where)
+    fee = _fee_eur(
+        fee_amount,
+        fee_currency or quote,
+        price * rate,
+        date,
+        fiat_eur,
+        where,
+    )
     refid = _json_refid(row, section, index)
     status = _text(_json_pick(row, "Status", "State"))
+    details = ""
+    if quote != "EUR":
+        details = f"USD {quote_amount} converted at {rate} EUR/USD"
     return ExchangeTx(
-        _json_time(_json_pick(row, "Created at", "Created At", "Time", "Timestamp", "Date"), where)[
-            0
-        ],
+        date,
         kind,
         btc,
-        price,
+        price * rate,
         fee,
         refid,
         exchange=EXCHANGE,
@@ -451,17 +524,18 @@ def _parse_fill_row(row: JsonDict, section: str, index: int, path: Path) -> Exch
         source_evidence=f"{path.name}:{section}:row:{index + 1}",
         trade_refs=(refid,),
         market=f"BTC/{quote}",
-        quote_currency=quote,
-        quote_amount=quote_amount,
+        quote_currency="EUR",
+        quote_amount=quote_amount * rate,
         has_fiat_leg=True,
         status=status,
+        details=details,
     )
 
 
 def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _LedgerRow | None:
     where = _json_where(path, section, index)
     asset = _json_asset(row)
-    if asset not in ("BTC", "EUR"):
+    if asset != "BTC" and asset not in FIAT_ASSETS:
         return None
     kind = _json_kind(_json_pick(row, "Type", "Transaction Type", "Side", "Direction"))
     if not kind:
@@ -481,7 +555,8 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
                 price=Decimal("0"),
                 quote_amount=Decimal("0"),
                 quote_currency="EUR",
-                fee=Decimal("0"),
+                fee_amount=Decimal("0"),
+                fee_currency="",
                 refid=_json_refid(row, section, index),
                 txid="",
                 address="",
@@ -509,7 +584,7 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
     quote_amount = abs(
         _json_decimal(_json_pick(row, "Subtotal", "Total", "Cost"), "quote amount", where)
     )
-    fee = _json_fee(row, price or Decimal("1"), where)
+    fee_amount, fee_currency = _json_fee_parts(row, where)
     return _LedgerRow(
         section=section,
         index=index,
@@ -521,7 +596,8 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
         price=price,
         quote_amount=quote_amount,
         quote_currency=quote,
-        fee=fee,
+        fee_amount=fee_amount,
+        fee_currency=fee_currency,
         refid=_json_refid(row, section, index),
         txid=_text(
             _json_pick(
@@ -541,34 +617,57 @@ def _parse_ledger_row(row: JsonDict, section: str, index: int, path: Path) -> _L
     )
 
 
-def _duplicate_of_fill(row: _LedgerRow, fills: list[ExchangeTx], kind: str) -> bool:
+def _duplicate_of_fill(
+    row: _LedgerRow,
+    fills: list[ExchangeTx],
+    kind: str,
+    fiat_eur: FiatRateAt | None,
+    where: str,
+) -> bool:
     """True when a ledger trade is the same event as a parsed fill row.
 
     The old export can carry one trade twice (a fill section plus a transaction
     ledger). A same-day, same-side, same-size row is only treated as a duplicate
     when its stated price agrees with the fill (or is absent); two genuinely
-    separate trades keep their own rows.
+    separate trades keep their own rows. Prices are compared in EUR because a
+    legacy USD row and its fill reach the parser in the same currency.
     """
     for fill in fills:
         if fill.date != row.date or fill.kind != kind or fill.btc != abs(row.amount):
             continue
-        if row.price and row.price != fill.eur_per_btc:
+        if not row.price:
+            return True
+        if row.quote_currency not in FIAT_ASSETS:
+            continue
+        row_price_eur = row.price * _fiat_rate(row.quote_currency, row.date, fiat_eur, where)
+        if row_price_eur != fill.eur_per_btc:
             continue
         return True
     return False
 
 
 def _paired_fiat_leg(
-    row: _LedgerRow, ledger_rows: list[_LedgerRow]
-) -> tuple[Decimal, Decimal] | None:
-    """Derive a unit price and fiat amount from the matching ledger leg."""
-    candidates: list[Decimal] = []
+    row: _LedgerRow,
+    ledger_rows: list[_LedgerRow],
+    fiat_eur: FiatRateAt | None,
+    where: str,
+) -> _FiatLeg | None:
+    """Find the opposite fiat leg and normalise its amount to EUR.
+
+    Coinbase's fiat-side label is not authoritative (a sale can appear as
+    ``Sell`` on BTC and ``Buy`` on the fiat account), so pairing uses the same
+    timestamp, opposite sign and a unique candidate. Pre-2014 Coinbase sold
+    BTC for USD; that leg is converted with the bundled ECB history.
+    """
+    candidates: list[_LedgerRow] = []
     for other in ledger_rows:
-        if other is row or other.asset == "BTC" or other.amount == 0:
+        if other is row or other.amount == 0:
             continue
-        if other.asset != row.quote_currency:
+        if other.asset not in FIAT_ASSETS:
             continue
-        if other.kind != row.kind:
+        # Only a trade leg can explain a BTC trade; fee/convert rows with an
+        # unknown type share the timestamp but are not a fiat counter-leg.
+        if other.kind not in ("BUY", "SELL", "MATCH"):
             continue
         if row.timestamp is not None and other.timestamp is not None:
             if other.timestamp != row.timestamp:
@@ -577,13 +676,17 @@ def _paired_fiat_leg(
             continue
         if other.amount * row.amount >= 0:
             continue
-        candidates.append(abs(other.amount))
+        candidates.append(other)
     if len(candidates) != 1:
         return None
-    # Fiat legs are EUR here; cents are the meaningful precision for the unit
-    # price, while the quoted amount keeps the exact euro leg for bank matching.
-    price = (candidates[0] / abs(row.amount)).quantize(Decimal("0.01"))
-    return price, candidates[0]
+    other = candidates[0]
+    amount = abs(other.amount)
+    rate = _fiat_rate(other.asset, other.date, fiat_eur, where)
+    eur_amount = amount * rate
+    # Cents are the meaningful precision for the unit price; the EUR amount
+    # keeps its exact converted value for cashflow and bank matching.
+    price = (eur_amount / abs(row.amount)).quantize(Decimal("0.01"))
+    return _FiatLeg(other.asset, amount, eur_amount, rate, price)
 
 
 def _ledger_to_tx(
@@ -591,6 +694,7 @@ def _ledger_to_tx(
     ledger_rows: list[_LedgerRow],
     fills: list[ExchangeTx],
     price_at: PriceAt | None,
+    fiat_eur: FiatRateAt | None,
     path: Path,
     warnings: list[str],
 ) -> ExchangeTx | None:
@@ -607,21 +711,35 @@ def _ledger_to_tx(
     if kind == "MATCH":
         kind = "BUY" if row.amount > 0 else "SELL"
     if kind in ("BUY", "SELL"):
-        if _duplicate_of_fill(row, fills, kind):
+        if _duplicate_of_fill(row, fills, kind, fiat_eur, where):
             return None
-        quote = row.quote_currency
-        if quote != "EUR":
-            raise ValueError(f"{where}: only EUR markets are supported (got {quote})")
+        market_currency = row.quote_currency
+        if market_currency not in FIAT_ASSETS:
+            raise ValueError(f"{where}: only EUR/USD markets are supported (got {market_currency})")
         price = row.price
-        paired_amount: Decimal | None = None
+        fee_currency = row.fee_currency or market_currency
+        paired: _FiatLeg | None = None
+        converted: _FiatLeg | None = None
+        row_total = Decimal("0")
         pricing = "stated price"
         if price == 0:
-            paired = _paired_fiat_leg(row, ledger_rows)
+            paired = _paired_fiat_leg(row, ledger_rows, fiat_eur, where)
             if paired is not None:
-                price, paired_amount = paired
-                pricing = "price implied by paired fiat row"
+                price = paired.price
+                market_currency = paired.currency
+                fee_currency = row.fee_currency or paired.currency
+                if paired.currency == "EUR":
+                    pricing = "price implied by paired fiat row"
+                else:
+                    pricing = f"price implied by paired {paired.currency} row"
+                    converted = paired
+            elif row.quote_amount > 0:
+                row_total = row.quote_amount
+                price = row_total / btc
+                pricing = "price implied by stated row total"
             elif price_at is not None:
                 price = price_at(row.date)
+                market_currency = "EUR"
                 pricing = f"bundled BTC/EUR close {price}"
                 warnings.append(
                     f"{where}: no stated price for {kind} {btc} BTC; "
@@ -632,10 +750,31 @@ def _ledger_to_tx(
                     f"{where}: {kind} {btc} BTC on {row.date.isoformat()} has no price; "
                     "include a fill/trade section or pass bundled price history"
                 )
-        quote_amount = paired_amount or row.quote_amount or btc * price
+        if paired is not None:
+            quote_amount = paired.eur_amount
+        else:
+            if row_total > 0:
+                quote_amount = row_total
+            elif row.price > 0:
+                quote_amount = row.quote_amount or btc * price
+            else:
+                quote_amount = btc * price
+            if market_currency == "USD":
+                rate = _fiat_rate("USD", row.date, fiat_eur, where)
+                original_amount = quote_amount
+                price = price * rate
+                quote_amount = original_amount * rate
+                converted = _FiatLeg("USD", original_amount, quote_amount, rate, price)
+                pricing = "stated USD price" if row.price > 0 else "USD row total converted to EUR"
+        fee = _fee_eur(row.fee_amount, fee_currency, price, row.date, fiat_eur, where)
         details = [pricing]
         if row.kind == "MATCH":
             details.append("Coinbase Pro match ledger row")
+        if converted is not None:
+            details.append(
+                f"{converted.currency} {converted.amount} converted at "
+                f"{converted.eur_per_unit} EUR/{converted.currency}"
+            )
         if row.profile:
             details.append(f"profile {row.profile}")
         if row.details:
@@ -645,14 +784,14 @@ def _ledger_to_tx(
             kind,
             btc,
             price,
-            row.fee,
+            fee,
             row.refid,
             exchange=EXCHANGE,
             source_label=f"Coinbase {kind.lower()} {btc} BTC ({row.section})",
             source_evidence=f"{path.name}:{row.section}:row:{row.index + 1}",
             trade_refs=(row.refid,),
-            market=f"BTC/{quote}",
-            quote_currency=quote,
+            market=f"BTC/{market_currency}",
+            quote_currency="EUR",
             quote_amount=quote_amount,
             has_fiat_leg=True,
             status=row.status,
@@ -687,14 +826,17 @@ def _ledger_to_tx(
 
 
 def parse_coinbase_json(
-    path: str | Path, btc_eur: PriceAt | None = None
+    path: str | Path,
+    btc_eur: PriceAt | None = None,
+    fiat_eur: FiatRateAt | None = None,
 ) -> tuple[list[ExchangeTx], list[str]]:
     """Parse an old Coinbase ``Financial Data`` JSON export.
 
     Transaction-history ledger rows are paired with their fiat leg when the
-    export has no explicit fill price. A separate fill/trade section always
-    wins over an equivalent ledger row. Unknown BTC movements produce warnings
-    rather than invented trades.
+    export has no explicit fill price. EUR legs are used directly; pre-2014
+    USD legs are converted with the supplied ``fiat_eur`` lookup. A separate
+    fill/trade section always wins over an equivalent ledger row. Unknown BTC
+    movements produce warnings rather than invented trades.
     """
     path = Path(path)
     try:
@@ -711,7 +853,7 @@ def parse_coinbase_json(
         mode = _json_section_mode(section)
         tx = None
         if _looks_like_fill(row, mode):
-            tx = _parse_fill_row(row, section, index, path)
+            tx = _parse_fill_row(row, section, index, path, fiat_eur)
         if tx is not None:
             fills.append(tx)
         elif _looks_like_ledger(row):
@@ -722,7 +864,7 @@ def parse_coinbase_json(
     txs: list[ExchangeTx] = list(fills)
     seen_transfers: set[tuple[datetime.date, str, Decimal, str]] = set()
     for ledger_row in ledger_rows:
-        tx = _ledger_to_tx(ledger_row, ledger_rows, fills, btc_eur, path, warnings)
+        tx = _ledger_to_tx(ledger_row, ledger_rows, fills, btc_eur, fiat_eur, path, warnings)
         if tx is None:
             continue
         if tx.kind in ("DEPOSIT", "WITHDRAWAL"):
@@ -736,7 +878,9 @@ def parse_coinbase_json(
 
 
 def parse_coinbase_file(
-    path: str | Path, btc_eur: PriceAt | None = None
+    path: str | Path,
+    btc_eur: PriceAt | None = None,
+    fiat_eur: FiatRateAt | None = None,
 ) -> tuple[list[ExchangeTx], list[str]]:
     """Auto-detect the retail CSV or the old Financial Data JSON export."""
     path = Path(path)
@@ -746,5 +890,5 @@ def parse_coinbase_file(
     except UnicodeDecodeError:
         prefix = ""
     if path.suffix.lower() == ".json" or prefix.startswith(("{", "[")):
-        return parse_coinbase_json(path, btc_eur=btc_eur)
+        return parse_coinbase_json(path, btc_eur=btc_eur, fiat_eur=fiat_eur)
     return parse_coinbase_csv(path), []

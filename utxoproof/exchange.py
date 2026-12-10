@@ -1,8 +1,10 @@
 """Shared exchange-trade record (Sprint 8).
 
 All exchange CSV parsers yield ``ExchangeTx`` (DaLI-plugin-shaped for later);
-``to_manual_csv_rows`` feeds ``compute``. Amounts are exact Decimals; non-EUR
-fiat legs are recorded but converted 1:1 only for EUR (ECB conversion pending).
+``to_manual_csv_rows`` feeds ``compute``. Amounts are exact Decimals. A parser
+may normalise a foreign fiat leg to EUR (Coinbase uses bundled ECB rates);
+``quote_currency``/``quote_amount`` keep the recorded counter-leg (EUR after
+conversion) used for bank matching.
 """
 
 from __future__ import annotations
