@@ -314,8 +314,8 @@ def test_coinbase_json_btc_fee_uses_paired_price(tmp_path: Path) -> None:
 
 
 def test_coinbase_json_uses_stated_row_total_when_unpaired(tmp_path: Path) -> None:
-    # Regression for the warning that valued this SELL from bundled history
-    # instead of the row's own total (8.3787112284033435 / 0.12345).
+    # An unpaired SELL with no Price but a stated Total derives its unit price
+    # from the total instead of falling back to bundled history.
     export = tmp_path / "financial-data.json"
     export.write_text(
         '{"Financial Data": {"Coinbase transaction history": ['
