@@ -367,6 +367,7 @@ def portfolio_from_db(
     utxo_tags: dict[str, tuple[str, ...]] | None = None,
     labels: dict[str, str] | None = None,
     address_labels: dict[str, str] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[Portfolio, list[UTXOAdvisory]]:
     """Build a ``Portfolio`` from a synced on-chain DB plus entity config.
 
@@ -382,8 +383,19 @@ def portfolio_from_db(
     from utxoproof.advisory import analyze_wallet
     from utxoproof.kyc import propagate_graph, seed_source_kyc
 
+    if progress is not None:
+        progress("seeding source KYC")
     seed_source_kyc(db)
-    propagate_graph(db)
+    if progress is not None:
+        progress("propagating KYC through the transaction graph")
+
+    def kyc_progress(done: int, total: int) -> None:
+        if progress is not None and (done == 0 or done == total or done % 5000 == 0):
+            progress(f"KYC propagation {done}/{total} output(s)")
+
+    propagate_graph(db, progress=kyc_progress if progress is not None else None)
+    if progress is not None:
+        progress("valuing unspent outputs")
     advisories = analyze_wallet(db, price_at, current_price_eur, as_of)
     from utxoproof.tags import CHANNEL_ORDER, behavior_bucket, channel_of, tags_for
 

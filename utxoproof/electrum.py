@@ -14,6 +14,7 @@ import hashlib
 import json
 import socket
 import ssl
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -114,12 +115,16 @@ class _SocketTransport:
         use_ssl: bool,
         ca_file: str | None,
         timeout: float,
+        on_slow: Callable[[str, float], None] | None = None,
+        slow_threshold: float = 5.0,
     ) -> None:
         self._host = host
         self._port = port
         self._use_ssl = use_ssl
         self._ca_file = ca_file
         self._timeout = timeout
+        self._on_slow = on_slow
+        self._slow_threshold = slow_threshold
         self._sock: socket.socket | None = None
         self._reader: BinaryIO | None = None
         self._writer: BinaryIO | None = None
@@ -157,23 +162,34 @@ class _SocketTransport:
             line = json.dumps(payload, separators=(",", ":")).encode("utf-8") + b"\n"
         except (TypeError, ValueError) as exc:
             raise ElectrumError(f"Electrum request is not JSON serializable: {exc}") from exc
-        reader, writer = self._connection()
+        if isinstance(payload, dict):
+            method = str(payload.get("method", "request"))
+        elif isinstance(payload, list):
+            method = f"batch({len(payload)})"
+        else:
+            method = "request"
+        started = time.monotonic()
         try:
-            writer.write(line)
-            writer.flush()
-            response_line = reader.readline()
-        except (OSError, ValueError) as exc:
-            self.close()
-            raise ElectrumError(f"Electrum transport error: {exc}") from exc
-        if not response_line:
-            self.close()
-            raise ElectrumError("Electrum server closed the connection")
-        try:
-            response: object = json.loads(response_line)
-        except json.JSONDecodeError as exc:
-            self.close()
-            raise ElectrumError(f"Electrum server returned invalid JSON: {exc}") from exc
-        return response
+            reader, writer = self._connection()
+            try:
+                writer.write(line)
+                writer.flush()
+                response_line = reader.readline()
+            except (OSError, ValueError) as exc:
+                self.close()
+                raise ElectrumError(f"Electrum transport error: {exc}") from exc
+            if not response_line:
+                self.close()
+                raise ElectrumError("Electrum server closed the connection")
+            try:
+                return json.loads(response_line)
+            except json.JSONDecodeError as exc:
+                self.close()
+                raise ElectrumError(f"Electrum server returned invalid JSON: {exc}") from exc
+        finally:
+            elapsed = time.monotonic() - started
+            if self._on_slow is not None and elapsed >= self._slow_threshold:
+                self._on_slow(method, elapsed)
 
     def close(self) -> None:
         for handle in (self._reader, self._writer):
@@ -199,6 +215,8 @@ class ElectrumClient:
         ca_file: str | None = None,
         timeout: float = 30.0,
         transport: object | None = None,
+        on_slow: Callable[[str, float], None] | None = None,
+        slow_threshold: float = 5.0,
     ) -> None:
         self._url = url
         self._host, self._port, self._use_ssl = _parse_url(url)
@@ -207,7 +225,15 @@ class ElectrumClient:
         self._transport: _Transport = (
             cast(_Transport, transport)
             if transport is not None
-            else _SocketTransport(self._host, self._port, self._use_ssl, ca_file, timeout)
+            else _SocketTransport(
+                self._host,
+                self._port,
+                self._use_ssl,
+                ca_file,
+                timeout,
+                on_slow=on_slow,
+                slow_threshold=slow_threshold,
+            )
         )
         self._next_id = 1
         self._closed = False

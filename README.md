@@ -121,6 +121,11 @@ transfer txids. Bisq wallets use many addresses, so give them
 `gap_limit = 500`-`1000` rather than a hardware-wallet gap. `examples/run.sh` is a thin environment-variable wrapper around
 it.
 
+`run` prints flushed `run:`/`sync:`/`portfolio:` progress before each stage and
+batch; `--log-file run.log` mirrors it with timestamps, and `--debug-stack 30`
+dumps thread stacks for a suspected hang. Keep `--data-dir` on a local disk
+(SQLite; network mounts are warned about).
+
 Offline CSV checks still work without an input tree:
 
 ```bash

@@ -716,6 +716,18 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--price", type=Decimal, default=None, help="BTC/EUR price override")
     run_cmd.add_argument("--as-of", default="", help="As-of date YYYY-MM-DD")
     run_cmd.add_argument("--no-zip", action="store_true", help="Skip evidence ZIP")
+    run_cmd.add_argument(
+        "--log-file",
+        default=None,
+        help="Also write timestamped, unbuffered output to this file",
+    )
+    run_cmd.add_argument(
+        "--debug-stack",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Print all Python stacks every N seconds (diagnose a hang)",
+    )
     compute = sub.add_parser("compute", help="Sprint 0 gain/loss + Belgian tax check")
     compute.add_argument("--input", required=True, help="Manual CSV path")
     year_group = compute.add_mutually_exclusive_group(required=True)
@@ -1966,6 +1978,15 @@ def _run_report_year(
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Long runs are often redirected to a file; keep progress visible instead
+    # of sitting in Python's block buffer until the process exits.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(line_buffering=True)
+            except (ValueError, OSError):
+                pass
     args = build_parser().parse_args(argv)
     if args.command == "discover":
         from utxoproof.runner import discover, discover_text
@@ -1982,23 +2003,26 @@ def main(argv: list[str] | None = None) -> int:
                 print(line)
         return 0 if result["ok"] else 2
     if args.command == "run":
+        from utxoproof.log_tee import tee_output
         from utxoproof.runner import RunOptions, run
+        from utxoproof.stack_watchdog import stack_watchdog
 
         try:
-            return run(
-                RunOptions(
-                    input_dir=args.input,
-                    data_dir=args.run_data_dir or args.data_dir or "data",
-                    plan=args.plan,
-                    only=tuple(args.only),
-                    year=args.year,
-                    offline=args.offline,
-                    force_rescan=args.force_rescan,
-                    price=args.price,
-                    as_of=args.as_of,
-                    no_zip=args.no_zip,
+            with tee_output(args.log_file), stack_watchdog(args.debug_stack):
+                return run(
+                    RunOptions(
+                        input_dir=args.input,
+                        data_dir=args.run_data_dir or args.data_dir or "data",
+                        plan=args.plan,
+                        only=tuple(args.only),
+                        year=args.year,
+                        offline=args.offline,
+                        force_rescan=args.force_rescan,
+                        price=args.price,
+                        as_of=args.as_of,
+                        no_zip=args.no_zip,
+                    )
                 )
-            )
         except (ValueError, OSError) as exc:
             print(f"run failed: {exc}")
             return 2

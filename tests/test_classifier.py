@@ -82,12 +82,14 @@ def test_config_defaults_and_overrides(tmp_path: Path) -> None:
     config = load_config(tmp_path / "missing.toml")
     assert config.taxpayer.communal_surcharge_rate == Decimal("0.07")
     assert config.classifier.used_leverage is False
+    assert config.chain.electrum_timeout == 30.0
 
     toml_path = tmp_path / "utxoproof.toml"
     toml_path.write_text(
         '[taxpayer]\nreference = "BE-TEST"\ncommunal_surcharge_rate = 0.0587\n'
         "[classifier]\nused_leverage = true\nspeculator_threshold = 10\n"
-        "btc_income_fraction = 0.6\n",
+        "btc_income_fraction = 0.6\n"
+        "[chain]\nelectrum_timeout = 12.5\n",
         encoding="utf-8",
     )
     config = load_config(toml_path)
@@ -96,6 +98,10 @@ def test_config_defaults_and_overrides(tmp_path: Path) -> None:
     assert config.classifier.used_leverage is True
     assert config.classifier.speculator_threshold == 10
     assert config.classifier.btc_income_fraction == Decimal("0.6")
+    assert config.chain.electrum_timeout == 12.5
+
+    toml_path.write_text("[chain]\nelectrum_timeout = 0\n", encoding="utf-8")
+    assert load_config(toml_path).chain.electrum_timeout == 30.0
 
     # Self-reported leverage + income share tip the fixture into speculator territory.
     signals = signals_from_csv(FIXTURE, 2023, config.classifier)

@@ -79,7 +79,11 @@ DaLI is intentionally absent until its sprints (needs a C toolchain).
 - Electrum is the primary chain backend: `utxoproof/electrum.py` (pure-Python
   protocol) + `utxoproof/electrum_sync.py` (batched histories, raw-tx/header
   fetch, gap extension, per-output attribution). Configure `[chain]` in
-  `utxoproof.toml` (`electrum_url`, optional `electrum_ca_file`).
+  `utxoproof.toml` (`electrum_url`, optional `electrum_ca_file`,
+  `electrum_timeout`). `run` prints flushed phase/sync/portfolio progress;
+  `--log-file` mirrors it with timestamps and `--debug-stack SECONDS` dumps
+  stacks for hang diagnosis. Keep `--data-dir` (SQLite) on a local disk;
+  `run` warns on NFS/SMB/CIFS and other network mounts.
 - Bitcoin Core remains optional: `utxoproof/bitcoin_rpc.py` + `utxoproof/onchain.py`
   (descriptor import, paginated `listtransactions`, per-output `account_scripts`
   attribution). `setup --timestamp` defaults to `now` (no rescan);
@@ -116,6 +120,8 @@ DaLI is intentionally absent until its sprints (needs a C toolchain).
   or run the manual `Live Electrum smoke` workflow).
 - KYC lives in `utxoproof/kyc.py` (proportional propagation, mixing detection);
   `utxoproof privacy` renders it. Shared sample graph: `create_sample_graph()`.
+  `propagate_graph` walks the DAG once, parents before children (never the old
+  quadratic re-scan of every unknown output).
 - Advisory lives in `utxoproof/advisory.py` (Sec. 13 flag rules, estate score);
   cost basis is acquisition-date close (rp2 lot integration pending).
   `utxoproof advise --db --price --as-of [--out]`; speculation taint defaults

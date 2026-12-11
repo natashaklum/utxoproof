@@ -340,6 +340,15 @@ utxoproof reconcile --input ~/utxoproof-data/input \
   --db ~/utxoproof-data/utxoproof.db
 ```
 
+Long runs print a flushed `run: <phase>` line before each stage, plus
+`sync:` progress per batch and `portfolio:` KYC/provenance counters. Add
+`--log-file ~/utxoproof-run.log` to mirror the same timestamped lines to a
+file (then `tail -f` it in another terminal). If a run seems stuck, rerun with
+`--debug-stack 30`: every 30 seconds it prints all Python thread stacks so the
+waiting call is visible. Keep `--data-dir` on a local disk; SQLite on NFS/SMB
+can block for a long time, and `run` warns when it detects a network mount
+(input files and copied reports can still live elsewhere).
+
 `examples/run.sh` is now a thin wrapper around `utxoproof run`; it maps the
 common environment variables and adds no pipeline logic:
 
@@ -406,6 +415,7 @@ backend = "electrum"
 network = "mainnet"
 electrum_url = "ssl://127.0.0.1:50002"
 electrum_ca_file = ""   # your self-hosted server's CA, if private
+electrum_timeout = 30.0  # per-request socket timeout (seconds)
 ```
 
 Then run the v8 workflow as above. `utxoproof run` derives each wallet's scripts,
@@ -413,7 +423,10 @@ batches scripthash histories (100 per request, halved automatically if the
 server rejects the batch), fetches raw transactions and block-header timestamps,
 extends the gap limit when activity reaches it, and attributes every output to
 its account. Long scans print `sync: <account>: histories n/total` progress and
-a per-account script/transaction count. Bitcoin Core remains available as
+a per-account script/transaction count; a single Electrum request slower than
+five seconds also prints a `sync: slow Electrum ...` line. `electrum_timeout`
+in `[chain]` sets the per-request socket timeout (default 30 seconds).
+Bitcoin Core remains available as
 `backend = "core"` (with the `[chain]` RPC fields) for diagnosis or fallback;
 Core sync imports descriptors and paginates `listtransactions`, but ownership
 still comes from `account_scripts`, not a wallet-wide label.
@@ -606,7 +619,7 @@ Copy `utxoproof.example.toml` and review its sections:
 
 - `[owner]`: the one taxpayer name shown in the report header.
 - `[chain]`: `backend = "electrum"` (primary) or `"core"` (optional fallback);
-  Electrum URL/CA or Core RPC URL/user/password/wallet.
+  Electrum URL/CA/timeout or Core RPC URL/user/password/wallet.
 - `[reporting]`: optional `as_of` and `tax_year`; `run --as-of`/`--year` win.
 - `[taxpayer]`: your report reference label and **communal surcharge rate**
   (Brussels 0.0587, Ghent 0.076, Antwerp 0.08, average 0.07). This rate lands

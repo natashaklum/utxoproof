@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import time
 from collections.abc import Callable
@@ -120,6 +121,30 @@ def test_call_propagates_rpc_error() -> None:
     client, _ = _client(handler)
     with pytest.raises(ElectrumError, match="unknown method"):
         client.call("server.nope")
+
+
+def test_socket_transport_reports_slow_requests(monkeypatch) -> None:
+    from utxoproof.electrum import _SocketTransport
+
+    slow: list[tuple[str, float]] = []
+    transport = _SocketTransport(
+        "electrum.example",
+        50002,
+        False,
+        None,
+        30.0,
+        on_slow=lambda method, seconds: slow.append((method, seconds)),
+        slow_threshold=1.0,
+    )
+    reader = io.BytesIO(b'{"id": 1, "result": true}\n')
+    writer = io.BytesIO()
+    monkeypatch.setattr(transport, "_connection", lambda: (reader, writer))
+    ticks = iter([0.0, 2.5])
+    monkeypatch.setattr("utxoproof.electrum.time.monotonic", lambda: next(ticks))
+
+    result = transport.request({"id": 1, "method": "server.version", "params": []})
+    assert result == {"id": 1, "result": True}
+    assert slow == [("server.version", 2.5)]
 
 
 def test_batch_uses_one_payload_and_preserves_request_order() -> None:

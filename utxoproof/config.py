@@ -47,6 +47,7 @@ class ChainConfig:
     network: str = "mainnet"
     electrum_url: str = "ssl://127.0.0.1:50002"
     electrum_ca_file: str = ""
+    electrum_timeout: float = 30.0
     rpc_url: str = "http://127.0.0.1:8332"
     rpc_user: str = ""
     rpc_password: str = ""
@@ -76,6 +77,14 @@ def _decimal(value: object, default: Decimal) -> Decimal:
         return Decimal(str(value))
     except Exception:
         return default
+
+
+def _positive_float(value: object, default: float, minimum: float = 1.0) -> float:
+    try:
+        parsed = float(str(value))
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= minimum else default
 
 
 def find_config(path: str | Path | None = None) -> Path | None:
@@ -148,6 +157,7 @@ def load_config(path: str | Path | None = None) -> Config:
             network=str(chain.get("network", "mainnet")).strip().lower(),
             electrum_url=str(chain.get("electrum_url", "ssl://127.0.0.1:50002")),
             electrum_ca_file=str(chain.get("electrum_ca_file", "")),
+            electrum_timeout=_positive_float(chain.get("electrum_timeout", 30.0), 30.0),
             rpc_url=str(chain.get("rpc_url", "http://127.0.0.1:8332")),
             rpc_user=str(chain.get("rpc_user", "")),
             rpc_password=str(chain.get("rpc_password", "")),

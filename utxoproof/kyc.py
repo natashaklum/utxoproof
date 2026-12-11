@@ -9,6 +9,8 @@ least one KYC and one non-KYC input.
 from __future__ import annotations
 
 import sqlite3
+from collections import deque
+from collections.abc import Callable
 from decimal import Decimal
 
 KYC = "kyc"
@@ -54,44 +56,96 @@ def seed_source_kyc(db: sqlite3.Connection) -> int:
     return updated
 
 
-def propagate_graph(db: sqlite3.Connection) -> int:
-    """Fixpoint KYC propagation over the tx graph. Returns outputs updated."""
+def propagate_graph(
+    db: sqlite3.Connection,
+    progress: Callable[[int, int], None] | None = None,
+) -> int:
+    """Propagate seed KYC through the transaction DAG. Returns outputs updated.
+
+    Transactions are processed once, parents before children, instead of
+    re-scanning every unknown output on each fixpoint pass. The old loop was
+    quadratic on a long chain: a deep wallet could keep a run busy for hours
+    even though the graph itself was small.
+    """
+    outputs = db.execute("SELECT txid, vout, kyc_status FROM tx_outputs").fetchall()
+    known: dict[tuple[str, int], bool] = {}
+    unknown_outputs: dict[str, list[int]] = {}
+    for txid, vout, status in outputs:
+        key = (str(txid), int(vout))
+        known[key] = status != UNKNOWN
+        if status == UNKNOWN:
+            unknown_outputs.setdefault(key[0], []).append(key[1])
+    if not unknown_outputs:
+        return 0
+
+    inputs = db.execute(
+        "SELECT txid, prev_txid, prev_vout FROM tx_inputs ORDER BY txid, input_index"
+    ).fetchall()
+    parent_count: dict[str, int] = {}
+    unknown_parents: dict[str, int] = {}
+    pending_children: dict[str, list[str]] = {}
+    seen_parents: dict[str, set[str]] = {}
+    for txid, prev_txid, prev_vout in inputs:
+        child, parent = str(txid), str(prev_txid)
+        parent_count[child] = parent_count.get(child, 0) + 1
+        if known.get((parent, int(prev_vout)), False):
+            continue
+        # One child can spend several outputs of the same parent; wait for
+        # that parent once, not once per output.
+        parents = seen_parents.setdefault(child, set())
+        if parent in parents:
+            continue
+        parents.add(parent)
+        unknown_parents[child] = unknown_parents.get(child, 0) + 1
+        pending_children.setdefault(parent, []).append(child)
+
+    coinbase = {
+        str(txid): bool(flag)
+        for txid, flag in db.execute("SELECT txid, is_coinbase FROM transactions")
+    }
+    queue: deque[str] = deque(
+        txid
+        for txid in unknown_outputs
+        if parent_count.get(txid, 0) > 0
+        and not coinbase.get(txid, False)
+        and unknown_parents.get(txid, 0) == 0
+    )
+    total = sum(len(vouts) for vouts in unknown_outputs.values())
     updated = 0
-    while True:
-        progressed = False
-        outputs = db.execute(
-            "SELECT txid, vout FROM tx_outputs WHERE kyc_status='unknown'"
+    next_progress = 1000
+    if progress is not None:
+        progress(0, total)
+    while queue:
+        txid = queue.popleft()
+        rows = db.execute(
+            "SELECT o.value_sat, o.kyc_fraction FROM tx_inputs i "
+            "JOIN tx_outputs o ON o.txid=i.prev_txid AND o.vout=i.prev_vout "
+            "WHERE i.txid=?",
+            (txid,),
         ).fetchall()
-        for txid, vout in outputs:
-            inputs = db.execute(
-                "SELECT o.value_sat, o.kyc_fraction FROM tx_inputs i "
-                "JOIN tx_outputs o ON o.txid=i.prev_txid AND o.vout=i.prev_vout "
-                "WHERE i.txid=? AND o.kyc_status != 'unknown'",
-                (txid,),
-            ).fetchall()
-            if not inputs:
-                continue
-            # Only propagate when ALL parents are known (else wait for fixpoint).
-            parent_count = db.execute(
-                "SELECT COUNT(*) FROM tx_inputs WHERE txid=?", (txid,)
-            ).fetchone()[0]
-            is_coinbase = db.execute(
-                "SELECT is_coinbase FROM transactions WHERE txid=?", (txid,)
-            ).fetchone()
-            if is_coinbase and is_coinbase[0]:
-                continue  # coinbases need source seeding, not propagation
-            if len(inputs) < parent_count:
-                continue
-            status, fraction = compute_output_kyc([(row[0], Decimal(row[1])) for row in inputs])
-            db.execute(
-                "UPDATE tx_outputs SET kyc_status=?, kyc_fraction=? WHERE txid=? AND vout=?",
-                (status, str(fraction), txid, vout),
+        if not rows:
+            continue
+        status, fraction = compute_output_kyc(
+            [(int(value), Decimal(str(share))) for value, share in rows]
+        )
+        for vout in unknown_outputs.get(txid, []):
+            cursor = db.execute(
+                "UPDATE tx_outputs SET kyc_status=?, kyc_fraction=? "
+                "WHERE txid=? AND vout=? AND kyc_status=?",
+                (status, str(fraction), txid, vout, UNKNOWN),
             )
-            updated += 1
-            progressed = True
-        db.commit()
-        if not progressed:
-            break
+            updated += cursor.rowcount
+        if progress is not None and updated >= next_progress:
+            progress(updated, total)
+            next_progress = (updated // 1000 + 1) * 1000
+        for child in pending_children.get(txid, []):
+            remaining = unknown_parents[child] - 1
+            unknown_parents[child] = remaining
+            if remaining == 0 and not coinbase.get(child, False) and child in unknown_outputs:
+                queue.append(child)
+    db.commit()
+    if progress is not None:
+        progress(updated, total)
     return updated
 
 

@@ -1,9 +1,17 @@
 """Single data directory: flag > env > ~/.utxoproof (Sprint 12)."""
 
 import argparse
+import zipfile
 from pathlib import Path
 
-from utxoproof.paths import add_data_dir_arg, data_dir, db_path, evidence_root
+from utxoproof.paths import (
+    add_data_dir_arg,
+    data_dir,
+    db_path,
+    evidence_root,
+    filesystem_note,
+    network_mount,
+)
 
 
 def _args(**overrides):
@@ -42,9 +50,38 @@ def test_explicit_flags_win(monkeypatch, tmp_path: Path) -> None:
     assert db_path(flag_dir) == tmp_path / "flagdata" / "utxoproof.db"
 
 
-def test_attach_lives_entirely_in_data_dir(monkeypatch, tmp_path: Path) -> None:
-    import zipfile
+def test_network_mount_detection(tmp_path: Path) -> None:
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
+        "23 1 0:42 / /mnt/nas rw,relatime shared:2 - nfs4 nas:/export rw\n"
+        "24 1 0:43 / /mnt/nas/sub rw,relatime shared:3 - ext4 /dev/sdb1 rw\n",
+        encoding="utf-8",
+    )
+    assert network_mount("/mnt/nas/utxoproof", mountinfo=str(mountinfo)) == (
+        "nfs4",
+        "/mnt/nas",
+    )
+    # A local filesystem mounted below the network mount wins by longest prefix.
+    assert network_mount("/mnt/nas/sub/data", mountinfo=str(mountinfo)) is None
+    assert network_mount("/home/user", mountinfo=str(mountinfo)) is None
+    note = filesystem_note("/mnt/nas/utxoproof", mountinfo=str(mountinfo))
+    assert "nfs4" in note and "SQLite" in note
 
+
+def test_network_mount_unescapes_spaces(tmp_path: Path) -> None:
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        "23 1 0:42 / /mnt/my\\040nas rw,relatime shared:2 - nfs nas:/export rw\n",
+        encoding="utf-8",
+    )
+    assert network_mount("/mnt/my nas/data", mountinfo=str(mountinfo)) == (
+        "nfs",
+        "/mnt/my nas",
+    )
+
+
+def test_attach_lives_entirely_in_data_dir(monkeypatch, tmp_path: Path) -> None:
     from utxoproof.cli import main
 
     data = tmp_path / "canon"

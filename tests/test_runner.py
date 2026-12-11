@@ -216,6 +216,46 @@ def test_offline_run_can_skip_the_evidence_zip(tmp_path: Path) -> None:
     assert not list((data / "reports" / "2023").glob("*.zip"))
 
 
+def test_run_prints_phases_and_writes_a_timestamped_log(tmp_path: Path, capsys) -> None:
+    from utxoproof.cli import main
+
+    data = tmp_path / "data"
+    log = tmp_path / "logs" / "run.log"
+    code = main(
+        [
+            "run",
+            "--input",
+            str(EXAMPLE),
+            "--data-dir",
+            str(data),
+            "--offline",
+            "--year",
+            "2023",
+            "--as-of",
+            "2023-12-31",
+            "--no-zip",
+            "--log-file",
+            str(log),
+        ]
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    for marker in (
+        "run: registry and account scripts",
+        "run: exchange imports",
+        "run: reports and portfolio",
+        "portfolio: propagating KYC",
+        "portfolio: account and entity pages",
+        "portfolio: 0 UTXOs",
+        "run: done in",
+    ):
+        assert marker in out
+    text = log.read_text(encoding="utf-8")
+    assert "run: reports and portfolio" in text
+    assert "portfolio: account and entity pages" in text
+    assert "run: done in" in text
+
+
 def test_coinbase_price_override_reaches_manual_csv(tmp_path: Path) -> None:
     root = tmp_path / "input"
     folder = root / "accounts" / "coinbase"

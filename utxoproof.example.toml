@@ -13,6 +13,8 @@ network = "mainnet"
 electrum_url = "ssl://127.0.0.1:50002"
 # Path to the CA that signed your self-hosted Electrum certificate, if private.
 electrum_ca_file = ""
+# Per-request socket timeout in seconds; raise it for slow public servers.
+electrum_timeout = 30.0
 # Core-only fallback:
 rpc_url = "http://127.0.0.1:8332"
 rpc_user = ""

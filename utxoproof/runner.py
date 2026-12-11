@@ -11,6 +11,7 @@ import csv
 import datetime
 import os
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -33,6 +34,7 @@ from utxoproof.config import Config
 from utxoproof.db import init_db
 from utxoproof.exchange import ExchangeTx
 from utxoproof.labels import address_labels, import_bip329, output_labels, parse_bip329
+from utxoproof.paths import filesystem_note
 from utxoproof.saga import load_saga_sources
 
 STEPS = ("labels", "sync", "exchanges", "banks", "report", "portfolio")
@@ -299,6 +301,10 @@ def _open_db(path: str | Path) -> sqlite3.Connection:
 
 def _selected(options: RunOptions, step: str) -> bool:
     return not options.only or step in options.only
+
+
+def _phase(name: str) -> None:
+    print(f"run: {name}", flush=True)
 
 
 def _validate_only(only: tuple[str, ...]) -> tuple[str, ...]:
@@ -854,14 +860,27 @@ def _sync_chain(registry: Registry, db: sqlite3.Connection, options: RunOptions)
         from utxoproof.electrum import ElectrumClient
         from utxoproof.electrum_sync import ElectrumOnchainImporter
 
+        def slow_request(method: str, seconds: float) -> None:
+            print(f"sync: slow Electrum {method} took {seconds:.1f}s", flush=True)
+
+        print(
+            f"sync: connecting to {config.chain.electrum_url} "
+            f"(timeout {config.chain.electrum_timeout:g}s)",
+            flush=True,
+        )
         with ElectrumClient(
             config.chain.electrum_url,
             ca_file=config.chain.electrum_ca_file or None,
+            timeout=config.chain.electrum_timeout,
+            on_slow=slow_request,
         ) as client:
+            print("sync: connected", flush=True)
             summary = ElectrumOnchainImporter(client, db).sync_accounts(
-                wallets, progress=lambda message: print(f"sync: {message}")
+                wallets, progress=lambda message: print(f"sync: {message}", flush=True)
             )
+        print("sync: persisting extended account scripts", flush=True)
         persist_registry(db, registry)  # extended gap limits
+        print("sync: attributing outputs to accounts", flush=True)
         attribute_outputs(db, registry, strict=True)
         lines.append(
             "electrum sync: "
@@ -1057,13 +1076,19 @@ def _build_reports(
     from utxoproof.saga import SagaSources, build_saga_document
 
     lines: list[str] = []
+
+    def emit(line: str) -> None:
+        """Print immediately so long report builds never look hung."""
+        print(line, flush=True)
+        lines.append(line)
+
     as_of = _as_of(options, registry)
     price_at = load_price_history(None)
     if price_at is None:  # pragma: no cover - bundled price history is always shipped
         raise RuntimeError("bundled BTC/EUR price history is missing")
     latest = _latest_bundled_date()
     if latest is not None and as_of > latest:
-        lines.append(
+        emit(
             "note: as-of capped from "
             f"{as_of.isoformat()} to {latest.isoformat()} (offline price history)"
         )
@@ -1088,6 +1113,7 @@ def _build_reports(
             sources.transactions = exchange_import.transactions
         if bank_rows:
             sources.bank_rows = bank_rows
+    emit("report: matching bank rows and receipts")
     bank_matches, bank_unmatched = (
         match_fiat_legs(exchange_import.transactions, bank_rows) if bank_rows else ([], [])
     )
@@ -1103,8 +1129,9 @@ def _build_reports(
             receipt_matches,
             reports_dir.parent / "imports",
         )
-        lines.append(f"wrote {links_csv}")
-    lines.extend(f"WARNING: {warning}" for warning in receipt_warnings)
+        emit(f"wrote {links_csv}")
+    for warning in receipt_warnings:
+        emit(f"WARNING: {warning}")
     report_year = _report_year(options, registry, manual)
     tax_years = sorted(set(report_years(reports_dir)))
     if report_year is not None:
@@ -1154,6 +1181,7 @@ def _build_reports(
                     "wallet_txids": wallet_txids,
                 }
             )
+        emit("report: exchange review pages")
         for target in write_exchange_pages(
             exchange_pages,
             exchange_import.transactions,
@@ -1168,7 +1196,7 @@ def _build_reports(
             warnings=[*exchange_import.warnings, *receipt_warnings],
             nav=nav_for(exchange_dir / "index.html"),
         ):
-            lines.append(f"wrote {target}")
+            emit(f"wrote {target}")
         fiat_trades = [
             tx
             for tx in exchange_import.transactions
@@ -1196,6 +1224,7 @@ def _build_reports(
             )
     if _selected(options, "report") and manual is not None and report_year is not None:
         year_out = reports_dir / str(report_year)
+        emit(f"report: year {report_year} tax report")
         target = write_report(
             manual,
             report_year,
@@ -1206,8 +1235,9 @@ def _build_reports(
             demo_notice=options.demo_notice,
             nav=nav_for(year_out / "report.html"),
         )
-        lines.append(f"wrote {target}")
+        emit(f"wrote {target}")
         if not options.no_zip:
+            emit("report: evidence ZIP")
             zip_path = _write_evidence(
                 registry,
                 db,
@@ -1218,10 +1248,11 @@ def _build_reports(
                 merged_ledgers,
                 merged_trades,
             )
-            lines.append(f"wrote {zip_path}")
+            emit(f"wrote {zip_path}")
     if not _selected(options, "portfolio"):
         return lines
     accounts, fiat, utxo_tags = portfolio_config(registry)
+    emit("portfolio: propagating KYC and valuing unspent outputs")
     portfolio, advisories = portfolio_from_db(
         db,
         accounts,
@@ -1233,9 +1264,13 @@ def _build_reports(
         utxo_tags,
         labels=output_labels(db),
         address_labels=address_labels(db),
+        progress=lambda message: emit(f"portfolio: {message}"),
     )
     documents = {}
-    for utxo in portfolio.utxos:
+    total_utxos = len(portfolio.utxos)
+    for done, utxo in enumerate(portfolio.utxos, start=1):
+        if done == 1 or done % 25 == 0 or done == total_utxos:
+            emit(f"portfolio: provenance {done}/{total_utxos} ({utxo.txid}:{utxo.vout})")
         document = build_saga_document(db, utxo.txid, utxo.vout, price_at, sources)
         documents[(utxo.txid, utxo.vout)] = document
         utxo.coverage_share = document.coverage
@@ -1274,7 +1309,7 @@ def _build_reports(
         nav=nav_for(overview_target),
         alerts=overview_alerts,
     )
-    lines.append(f"wrote {overview}")
+    emit(f"wrote {overview}")
     flags_by_utxo = {
         f"{item.txid}:{item.vout}": ",".join(sorted(flag.value for flag in item.flags))
         for item in advisories
@@ -1282,6 +1317,7 @@ def _build_reports(
     review_year = report_year if report_year is not None else (tax_years[-1] if tax_years else None)
     entities_dir = reports_dir / "entities"
     review_links = entity_review_links(portfolio, reports_dir, entities_dir, review_year)
+    emit("portfolio: account and entity pages")
     for target in write_entity_pages(
         portfolio,
         "../provenance",
@@ -1291,8 +1327,11 @@ def _build_reports(
         review_links=review_links,
         nav=nav_for(entities_dir / "account.html"),
     ):
-        lines.append(f"wrote {target}")
-    for utxo in portfolio.utxos:
+        emit(f"wrote {target}")
+    emit(f"portfolio: writing {total_utxos} provenance page(s)")
+    for done, utxo in enumerate(portfolio.utxos, start=1):
+        if done == 1 or done % 25 == 0 or done == total_utxos:
+            emit(f"portfolio: provenance page {done}/{total_utxos}")
         target = write_provenance_page(
             db,
             utxo.txid,
@@ -1306,7 +1345,7 @@ def _build_reports(
             saga_sources=sources,
             saga_document=documents[(utxo.txid, utxo.vout)],
         )
-        lines.append(f"wrote {target}")
+        emit(f"wrote {target}")
     if bank_rows and bank_specs:
         target = write_bank_page(
             "+".join(sorted({profile for _path, profile in bank_specs})),
@@ -1328,9 +1367,10 @@ def _build_reports(
                 else ""
             ),
         )
-        lines.append(f"wrote {target}")
+        emit(f"wrote {target}")
     if _selected(options, "report") and manual is not None and report_year is not None:
         targets = [(u.txid, u.vout) for u in portfolio.utxos[:25]]
+        emit("report: full report")
         target = write_full_report(
             db=db,
             csv_path=manual,
@@ -1349,8 +1389,8 @@ def _build_reports(
             nav=nav_for(year_out / "fullreport.html"),
             saga_sources=sources,
         )
-        lines.append(f"wrote {target}")
-    lines.append(
+        emit(f"wrote {target}")
+    emit(
         f"portfolio: {len(portfolio.utxos)} UTXOs, {portfolio.btc_total:.8f} BTC, "
         f"net worth {portfolio.net_worth_eur:,.2f} EUR"
     )
@@ -1359,6 +1399,7 @@ def _build_reports(
 
 def run(options: RunOptions) -> int:
     """Execute the account workflow. Returns a process exit code."""
+    started = time.monotonic()
     options.only = _validate_only(options.only)
     try:
         registry = load_registry(options.input_dir)
@@ -1375,6 +1416,9 @@ def run(options: RunOptions) -> int:
     if data.resolve().is_relative_to(input_root):
         print("cannot run: --data-dir must be outside the input tree")
         return 2
+    note = filesystem_note(data)
+    if note:
+        print(note, flush=True)
     plan = build_run_plan(registry, options)
     if options.plan:
         print("plan:")
@@ -1403,21 +1447,25 @@ def run(options: RunOptions) -> int:
     imports.mkdir(parents=True, exist_ok=True)
     reports.mkdir(parents=True, exist_ok=True)
     db = _open_db(data / "utxoproof.db")
+    _phase("registry and account scripts")
     persist_registry(db, registry)
     # Re-attribute known outputs even for report-only runs; a full sync will
     # apply the strict external-output pass once its graph is complete.
     attribute_outputs(db, registry, strict=False)
     if _selected(options, "labels"):
+        _phase("labels")
         for line in _import_labels(registry, db):
-            print(line)
+            print(line, flush=True)
     if _selected(options, "sync") and not options.offline:
+        _phase(f"sync via {registry.config.chain.backend} ({registry.config.chain.electrum_url})")
         for line in _sync_chain(registry, db, options):
-            print(line)
+            print(line, flush=True)
     from utxoproof.cli import load_price_history
 
     exchange_import = ExchangeImport()
     exchange_lines: list[str] = []
     if registry.by_kind("exchange"):
+        _phase("exchange imports")
         try:
             price_at = load_price_history(None)
             if price_at is None:  # pragma: no cover - bundled history is shipped
@@ -1435,6 +1483,7 @@ def run(options: RunOptions) -> int:
     bank_rows: list[BankRow] = []
     bank_specs: list[tuple[str | Path, str]] = []
     if _selected(options, "banks"):
+        _phase("bank statements")
         try:
             bank_csv, bank_rows, bank_specs = _write_bank_rows(registry, imports)
             if bank_csv is not None:
@@ -1459,8 +1508,9 @@ def run(options: RunOptions) -> int:
             if bank_rows:
                 print(f"bank rows: {len(bank_rows)} (reused {persisted})")
     for line in exchange_lines:
-        print(line)
-    for line in _build_reports(
+        print(line, flush=True)
+    _phase("reports and portfolio")
+    _build_reports(
         registry,
         db,
         options,
@@ -1471,8 +1521,8 @@ def run(options: RunOptions) -> int:
         bank_specs,
         bank_rows,
         exchange_import,
-    ):
-        print(line)
+    )
     db.close()
     print(f"site: {reports}")
+    print(f"run: done in {time.monotonic() - started:.1f}s", flush=True)
     return 0
